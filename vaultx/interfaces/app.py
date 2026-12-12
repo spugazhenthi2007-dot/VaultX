@@ -1,26 +1,28 @@
 """Tkinter desktop interface for the local VaultX password vault."""
 
 import tkinter as tk
-from tkinter import ttk, messagebox, simpledialog
+from tkinter import messagebox, simpledialog, ttk
 
+from vaultx.core.clipboard import (
+    ClipboardUnavailableError,
+    clear_current_clipboard_if_unchanged,
+    copy_secret,
+)
 from vaultx.core.credential import Credential
+from vaultx.core.generator import generate_password
 from vaultx.core.manager import (
     initialize_vault,
-    unlock_vault,
     load_credentials,
-    save_credential,
-    reveal_credential_password,
     remove_credential,
+    reveal_credential_password,
+    save_credential,
+    unlock_vault,
 )
 from vaultx.core.search import search_credentials
-from vaultx.core.generator import generate_password
-from vaultx.core.clipboard import (
-    copy_secret, ClipboardUnavailableError, clear_current_clipboard_if_unchanged,
-)
 from vaultx.storage.database import (
-    initialize_database,
-    get_protected_dek,
     get_master_verifier,
+    get_protected_dek,
+    initialize_database,
 )
 
 
@@ -30,7 +32,7 @@ class VaultXApp:
     def __init__(self, root: tk.Tk):
         self.root = root
         self.session = None
-        self._generated_password = ""
+        self._generated_password = ""  # nosec B105
         initialize_database()
         self.root.protocol("WM_DELETE_WINDOW", self._close)
         self._show_start_screen()
@@ -64,7 +66,9 @@ class VaultXApp:
             ttk.Label(frame, text="Confirm master password").pack(anchor="w", pady=(8, 0))
             self.confirm_entry = ttk.Entry(frame, show="*", width=42)
             self.confirm_entry.pack(anchor="w", pady=6)
-            ttk.Button(frame, text="Create local vault", command=self._create_vault).pack(anchor="w", pady=8)
+            ttk.Button(
+                frame, text="Create local vault", command=self._create_vault
+            ).pack(anchor="w", pady=8)
             self.confirm_entry.bind("<Return>", lambda _event: self._create_vault())
 
         ttk.Label(
@@ -95,7 +99,10 @@ class VaultXApp:
             self.session = unlock_vault(password)
             self._show_dashboard()
         except Exception:
-            messagebox.showerror("VaultX", "Unable to unlock the vault. Check your master password or vault data.")
+            messagebox.showerror(
+                "VaultX",
+                "Unable to unlock the vault. Check your master password or vault data.",
+            )
 
     def _show_dashboard(self):
         self._clear()
@@ -127,7 +134,9 @@ class VaultXApp:
         options.pack(fill="x", pady=(5, 0))
         ttk.Label(options, text="Length").pack(side="left")
         self.length_var = tk.IntVar(value=24)
-        ttk.Spinbox(options, from_=8, to=128, textvariable=self.length_var, width=5).pack(side="left", padx=(5, 14))
+        ttk.Spinbox(
+            options, from_=8, to=128, textvariable=self.length_var, width=5
+        ).pack(side="left", padx=(5, 14))
         self.upper_var = tk.BooleanVar(value=True)
         self.lower_var = tk.BooleanVar(value=True)
         self.digits_var = tk.BooleanVar(value=True)
@@ -143,9 +152,13 @@ class VaultXApp:
         password_row.pack(fill="x", pady=(9, 0))
         self.generated_entry = ttk.Entry(password_row, show="*")
         self.generated_entry.pack(side="left", fill="x", expand=True)
-        ttk.Button(password_row, text="Show", command=self._toggle_generated).pack(side="left", padx=5)
+        ttk.Button(
+            password_row, text="Show", command=self._toggle_generated
+        ).pack(side="left", padx=5)
         ttk.Button(password_row, text="Copy", command=self._copy_generated).pack(side="left")
-        ttk.Button(password_row, text="Save", command=self._save_generated).pack(side="left", padx=(5, 0))
+        ttk.Button(
+            password_row, text="Save", command=self._save_generated
+        ).pack(side="left", padx=(5, 0))
 
         saved = ttk.LabelFrame(body, text="Saved passwords", padding=10)
         saved.pack(fill="both", expand=True)
@@ -154,7 +167,9 @@ class VaultXApp:
         self.search_entry = ttk.Entry(search_row)
         self.search_entry.pack(side="left", fill="x", expand=True)
         self.search_entry.bind("<Return>", lambda _event: self._refresh_credentials())
-        ttk.Button(search_row, text="Search", command=self._refresh_credentials).pack(side="left", padx=5)
+        ttk.Button(
+            search_row, text="Search", command=self._refresh_credentials
+        ).pack(side="left", padx=5)
         ttk.Button(search_row, text="Clear", command=self._clear_search).pack(side="left")
 
         columns = ("service", "username", "category", "created")
@@ -172,9 +187,15 @@ class VaultXApp:
         actions = ttk.Frame(saved)
         actions.pack(fill="x", pady=(8, 0))
         ttk.Button(actions, text="Reveal password", command=self._reveal_selected).pack(side="left")
-        ttk.Button(actions, text="Copy password", command=self._copy_saved).pack(side="left", padx=6)
+        ttk.Button(
+            actions, text="Copy password", command=self._copy_saved
+        ).pack(side="left", padx=6)
         ttk.Button(actions, text="Delete", command=self._delete_selected).pack(side="left")
-        ttk.Label(actions, text="Passwords are hidden until re-authentication.", foreground="#666666").pack(side="right")
+        ttk.Label(
+            actions,
+            text="Passwords are hidden until re-authentication.",
+            foreground="#666666",
+        ).pack(side="right")
 
         self._refresh_credentials()
 
@@ -218,7 +239,7 @@ class VaultXApp:
                 category=self.category_entry.get().strip() or None,
             )
             save_credential(credential, session=self.session)
-            self._generated_password = ""
+            self._generated_password = ""  # nosec B105
             self.generated_entry.delete(0, "end")
             self.service_entry.delete(0, "end")
             self.username_entry.delete(0, "end")
@@ -239,8 +260,15 @@ class VaultXApp:
             for record in records:
                 data = record["data"]
                 self.tree.insert(
-                    "", "end", iid=str(record["id"]),
-                    values=(data.get("service", ""), data.get("username") or "", data.get("category") or "", record.get("created_at") or ""),
+                    "",
+                    "end",
+                    iid=str(record["id"]),
+                    values=(
+                        data.get("service", ""),
+                        data.get("username") or "",
+                        data.get("category") or "",
+                        record.get("created_at") or "",
+                    ),
                 )
         except Exception as exc:
             messagebox.showerror("VaultX", f"Unable to load saved passwords: {exc}")
@@ -272,7 +300,10 @@ class VaultXApp:
             secret = reveal_credential_password(credential_id, master_password, self.session)
             self._show_secret_window(secret)
         except Exception:
-            messagebox.showerror("VaultX", "Master-password verification failed or credential is unavailable.")
+            messagebox.showerror(
+                "VaultX",
+                "Master-password verification failed or credential is unavailable.",
+            )
 
     def _copy_saved(self):
         credential_id = self._selected_id()
@@ -285,7 +316,10 @@ class VaultXApp:
             secret = reveal_credential_password(credential_id, master_password, self.session)
             self._copy(secret)
         except Exception:
-            messagebox.showerror("VaultX", "Master-password verification failed or credential is unavailable.")
+            messagebox.showerror(
+                "VaultX",
+                "Master-password verification failed or credential is unavailable.",
+            )
 
     def _show_secret_window(self, secret):
         window = tk.Toplevel(self.root)
@@ -293,7 +327,9 @@ class VaultXApp:
         window.transient(self.root)
         window.grab_set()
         window.geometry("440x130")
-        ttk.Label(window, text="Password (hidden by default)").pack(anchor="w", padx=14, pady=(14, 4))
+        ttk.Label(
+            window, text="Password (hidden by default)"
+        ).pack(anchor="w", padx=14, pady=(14, 4))
         entry = ttk.Entry(window, show="*", width=54)
         entry.pack(fill="x", padx=14)
         entry.insert(0, secret)
@@ -332,7 +368,7 @@ class VaultXApp:
 
     def _lock(self):
         clear_current_clipboard_if_unchanged()
-        self._generated_password = ""
+        self._generated_password = ""  # nosec B105
         if self.session and self.session.is_active:
             self.session.lock()
         self.session = None
@@ -340,7 +376,7 @@ class VaultXApp:
 
     def _close(self):
         clear_current_clipboard_if_unchanged()
-        self._generated_password = ""
+        self._generated_password = ""  # nosec B105
         if self.session and self.session.is_active:
             self.session.lock()
         self.session = None

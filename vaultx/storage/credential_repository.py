@@ -1,6 +1,6 @@
 """Credential persistence helpers that bind ciphertext to row identity."""
 
-from vaultx.crypto.encryption import encrypt_data, credential_aad
+from vaultx.crypto.encryption import credential_aad, encrypt_data
 from vaultx.storage.database import get_connection
 
 
@@ -12,6 +12,8 @@ def insert_encrypted_credential(plaintext: bytes, dek: bytes) -> int:
             VALUES (?, ?, ?, 1)
         """, (b"", b"\x00" * 12, b""))
         credential_id = cursor.lastrowid
+        if credential_id is None:  # pragma: no cover - SQLite assigns ids
+            raise RuntimeError("SQLite did not return a row id for the new credential.")
         encrypted = encrypt_data(plaintext, dek, credential_aad(credential_id))
         connection.execute("""
             UPDATE credentials SET nonce = ?, ciphertext = ? WHERE id = ?
@@ -34,7 +36,7 @@ def update_encrypted_credential(
         return cursor.rowcount == 1
 
 
-def get_encrypted_credential_by_id(credential_id: int):
+def get_encrypted_credential_by_id(credential_id: int) -> tuple | None:
     """Return one encrypted row without decrypting unrelated credentials."""
     with get_connection() as connection:
         return connection.execute(

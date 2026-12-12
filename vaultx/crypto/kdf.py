@@ -1,6 +1,4 @@
-
 from argon2.low_level import Type, hash_secret_raw
-
 
 ARGON2_TIME_COST = 3
 ARGON2_MEMORY_COST = 65536  # KiB: 64 MiB

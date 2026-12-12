@@ -1,41 +1,27 @@
-
-import tempfile
 import unittest
-from pathlib import Path
-from unittest.mock import patch
 
-from vaultx.storage import database
+from tests.helpers import VaultTestCase
 from vaultx.core.manager import (
     initialize_vault,
-    unlock_vault,
-    save_credential,
     load_credentials,
     remove_credential,
     reveal_credential_password,
+    save_credential,
+    unlock_vault,
 )
 
 
-class TestVaultManager(unittest.TestCase):
+class TestVaultManager(VaultTestCase):
 
     def setUp(self):
-        self.temp_dir = tempfile.TemporaryDirectory()
-        self.db_path = Path(self.temp_dir.name) / "test_vaultx.db"
-
-        self.patcher = patch.object(
-            database, "DATABASE_PATH", self.db_path
-        )
-        self.patcher.start()
-
-        database.initialize_database()
-
-        self.master_password = "VaultXMaster123!"
+        super().setUp()
+        self.master_password = self.MASTER
         initialize_vault(self.master_password)
         self.session = unlock_vault(self.master_password)
 
     def tearDown(self):
         self.session.lock()
-        self.patcher.stop()
-        self.temp_dir.cleanup()
+        super().tearDown()
 
     def test_correct_password_unlocks_vault(self):
         self.assertIsNotNone(self.session)

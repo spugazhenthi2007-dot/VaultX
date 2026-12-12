@@ -1,35 +1,25 @@
-
-import tempfile
 import unittest
-from pathlib import Path
-from unittest.mock import patch
 
 from cryptography.exceptions import InvalidTag
 
-from vaultx.storage import database
+from tests.helpers import VaultTestCase
 from vaultx.core.manager import (
-    initialize_vault,
-    unlock_vault,
-    save_credential,
-    load_credentials,
-    get_credential,
     edit_credential,
+    get_credential,
+    initialize_vault,
+    load_credentials,
     remove_credential,
     reveal_credential_password,
+    save_credential,
+    unlock_vault,
 )
+from vaultx.storage import database
 
 
-class TestCredentialSecurity(unittest.TestCase):
+class TestCredentialSecurity(VaultTestCase):
 
     def setUp(self):
-        self.temp_dir = tempfile.TemporaryDirectory()
-        self.db_path = Path(self.temp_dir.name) / "security.db"
-
-        self.patcher = patch.object(
-            database, "DATABASE_PATH", self.db_path
-        )
-        self.patcher.start()
-
+        super().setUp()
         self.password = "VaultSecurityPassword123!"
         initialize_vault(self.password)
         self.session = unlock_vault(self.password)
@@ -37,9 +27,7 @@ class TestCredentialSecurity(unittest.TestCase):
     def tearDown(self):
         if self.session._active:
             self.session.lock()
-
-        self.patcher.stop()
-        self.temp_dir.cleanup()
+        super().tearDown()
 
     def test_sensitive_fields_are_encrypted_at_rest(self):
         values = {
@@ -172,9 +160,6 @@ class TestCredentialSecurity(unittest.TestCase):
         first_id = save_credential("First", "u1", "SecretOne!", self.session)
         second_id = save_credential("Second", "u2", "SecretTwo!", self.session)
         with database.get_connection() as connection:
-            first = connection.execute(
-                "SELECT nonce, ciphertext FROM credentials WHERE id = ?", (first_id,)
-            ).fetchone()
             second = connection.execute(
                 "SELECT nonce, ciphertext FROM credentials WHERE id = ?", (second_id,)
             ).fetchone()

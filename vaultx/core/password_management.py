@@ -1,5 +1,4 @@
-
-from vaultx.crypto.key_manager import unlock_dek, rewrap_dek
+from vaultx.crypto.key_manager import rewrap_dek, unlock_dek
 from vaultx.storage.database import get_connection, get_protected_dek
 
 

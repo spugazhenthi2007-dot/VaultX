@@ -1,8 +1,6 @@
-
 from collections.abc import Mapping
 
 from vaultx.core.search import search_credentials
-
 
 VALID_SORT_FIELDS = {
     "service",
@@ -112,10 +110,9 @@ def organize_credentials(
 
             return value
 
-        if sort_by == "created_at":
-            value = record.get("created_at")
-        else:
-            value = data.get(sort_by)
+        value = (
+            record.get("created_at") if sort_by == "created_at" else data.get(sort_by)
+        )
 
         if value is None:
             return ""

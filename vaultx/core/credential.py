@@ -1,7 +1,8 @@
-
 import json
 from dataclasses import dataclass, field
 from urllib.parse import urlsplit
+
+from vaultx.core.generator import generate_password
 
 
 @dataclass
@@ -56,7 +57,7 @@ class Credential:
         try:
             parsed = urlsplit(self.url)
             hostname = parsed.hostname
-            parsed.port
+            _ = parsed.port
         except ValueError:
             raise ValueError("Invalid website URL.") from None
 
@@ -83,24 +84,6 @@ class Credential:
 
         self.tags = validated
 
-    @staticmethod
-    def _generate_password(
-        length=20,
-        use_upper=True,
-        use_lower=True,
-        use_digits=True,
-        use_symbols=True,
-    ):
-        from vaultx.core.generator import generate_password
-
-        return generate_password(
-            length=length,
-            use_upper=use_upper,
-            use_lower=use_lower,
-            use_digits=use_digits,
-            use_symbols=use_symbols,
-        )
-
     @classmethod
     def with_generated_password(
         cls,
@@ -114,12 +97,12 @@ class Credential:
         **fields,
     ):
         """Create a credential with a securely generated password."""
-        password = cls._generate_password(
-            length,
-            use_upper,
-            use_lower,
-            use_digits,
-            use_symbols,
+        password = generate_password(
+            length=length,
+            use_upper=use_upper,
+            use_lower=use_lower,
+            use_digits=use_digits,
+            use_symbols=use_symbols,
         )
 
         return cls(
@@ -138,12 +121,12 @@ class Credential:
         use_symbols=True,
     ):
         """Generate a replacement password for this credential."""
-        new_password = self._generate_password(
-            length,
-            use_upper,
-            use_lower,
-            use_digits,
-            use_symbols,
+        new_password = generate_password(
+            length=length,
+            use_upper=use_upper,
+            use_lower=use_lower,
+            use_digits=use_digits,
+            use_symbols=use_symbols,
         )
 
         self.password = new_password

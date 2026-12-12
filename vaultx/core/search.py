@@ -1,6 +1,4 @@
-
 from collections.abc import Iterable, Mapping
-
 
 SEARCHABLE_FIELDS = (
     "service",

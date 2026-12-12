@@ -1,39 +1,28 @@
-
-import tempfile
 import unittest
-from pathlib import Path
-from unittest.mock import patch
 
-from vaultx.storage import database
+from tests.helpers import VaultTestCase
 from vaultx.core.credential import Credential
 from vaultx.core.manager import (
-    initialize_vault,
-    unlock_vault,
-    save_credential,
-    get_credential,
     edit_credential,
+    get_credential,
+    initialize_vault,
     reveal_credential_password,
+    save_credential,
+    unlock_vault,
 )
+from vaultx.storage import database
 
 
-class TestCredentialGeneratorIntegration(unittest.TestCase):
+class TestCredentialGeneratorIntegration(VaultTestCase):
 
     def setUp(self):
-        self.temp_dir = tempfile.TemporaryDirectory()
-        self.db_path = Path(self.temp_dir.name) / "generator.db"
-
-        self.patcher = patch.object(
-            database, "DATABASE_PATH", self.db_path
-        )
-        self.patcher.start()
-
+        super().setUp()
         initialize_vault("TestPassword123!")
         self.session = unlock_vault("TestPassword123!")
 
     def tearDown(self):
         self.session.lock()
-        self.patcher.stop()
-        self.temp_dir.cleanup()
+        super().tearDown()
 
     def test_generated_password_is_saved_encrypted(self):
         credential = Credential.with_generated_password(

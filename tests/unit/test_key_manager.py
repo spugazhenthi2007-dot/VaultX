@@ -1,13 +1,12 @@
-
 import unittest
 
 from cryptography.exceptions import InvalidTag
 
+from vaultx.crypto.encryption import decrypt_data, encrypt_data
 from vaultx.crypto.key_manager import (
     create_protected_dek,
     unlock_dek,
 )
-from vaultx.crypto.encryption import encrypt_data, decrypt_data
 
 
 class TestKeyManager(unittest.TestCase):

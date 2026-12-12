@@ -1,10 +1,6 @@
-
 import unittest
 
-from vaultx.core.authentication import (
-    create_master_verifier,
-    verify_master_password
-)
+from vaultx.core.authentication import create_master_verifier, verify_master_password
 
 
 class TestAuthentication(unittest.TestCase):

@@ -23,3 +23,17 @@ vaultx.db-wal
 .idea/
 .DS_Store
 Thumbs.db
+
+# Task 1 housekeeping artifacts
+*.dmp
+*.raw
+*.mem
+*.pre-v2-*.bak
+settings.json
+vaultx.log*
+security_lab/output/
+.hypothesis/
+requirements.lock.bak
+dist/
+build/
+*.spec.bak

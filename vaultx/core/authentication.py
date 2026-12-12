@@ -1,15 +1,13 @@
-
 from argon2 import PasswordHasher
 from argon2.exceptions import (
-    VerifyMismatchError,
     VerificationError,
+    VerifyMismatchError,
 )
 
 from vaultx.crypto.key_manager import (
     create_protected_dek,
     unlock_dek,
 )
-
 
 password_hasher = PasswordHasher()
 

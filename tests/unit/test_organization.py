@@ -1,4 +1,3 @@
-
 import unittest
 
 from vaultx.core.organization import (

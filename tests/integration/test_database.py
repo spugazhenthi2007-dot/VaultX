@@ -1,28 +1,14 @@
-
-import tempfile
 import unittest
-from pathlib import Path
-from unittest.mock import patch
 
+from tests.helpers import VaultTestCase
 from vaultx.storage import database
 
 
-class TestDatabase(unittest.TestCase):
+class TestDatabase(VaultTestCase):
 
     def setUp(self):
-        self.temp_dir = tempfile.TemporaryDirectory()
-        self.db_path = Path(self.temp_dir.name) / "test_vaultx.db"
-
-        self.path_patcher = patch.object(
-            database, "DATABASE_PATH", self.db_path
-        )
-        self.path_patcher.start()
-
+        super().setUp()
         database.initialize_database()
-
-    def tearDown(self):
-        self.path_patcher.stop()
-        self.temp_dir.cleanup()
 
     def test_add_and_retrieve_credential(self):
         encrypted = {
@@ -58,4 +44,3 @@ class TestDatabase(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
-

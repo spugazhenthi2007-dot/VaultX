@@ -1,12 +1,10 @@
-
 import os
 
 from cryptography.exceptions import InvalidTag
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
-from vaultx.crypto.kdf import derive_kek, SALT_LENGTH
 from vaultx.crypto.encryption import KEY_LENGTH, NONCE_LENGTH
-
+from vaultx.crypto.kdf import SALT_LENGTH, derive_kek
 
 DEK_AAD = b"VaultX:DEK:version:1"
 

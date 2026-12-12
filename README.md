@@ -27,6 +27,26 @@ pip install -r requirements.txt
 python -m vaultx.main
 ```
 
+## Reproducible installs
+
+For development, install the tooling with:
+
+```powershell
+pip install -r requirements-dev.txt
+```
+
+To produce a hash-pinned lock file, the maintainer runs:
+
+```powershell
+pip-compile --generate-hashes -o requirements.lock requirements.txt
+```
+
+Users install the locked dependencies with:
+
+```powershell
+pip install --require-hashes -r requirements.lock
+```
+
 ## Run tests
 
 ```powershell

@@ -16,7 +16,7 @@ def _resolve_clipboard(clipboard):
     if clipboard is not None:
         return clipboard
     try:
-        import pyperclip
+        import pyperclip  # type: ignore[import-untyped]
         return pyperclip
     except ImportError as exc:
         raise ClipboardUnavailableError(

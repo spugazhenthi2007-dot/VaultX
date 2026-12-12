@@ -1,40 +1,28 @@
-
-import tempfile
 import unittest
-from pathlib import Path
-from unittest.mock import patch
 
-from vaultx.storage import database
+from tests.helpers import VaultTestCase
 from vaultx.core.manager import (
-    initialize_vault,
-    unlock_vault,
-    save_credential,
-    load_credentials,
-    get_credential,
     edit_credential,
+    get_credential,
+    initialize_vault,
+    load_credentials,
     remove_credential,
     reveal_credential_password,
+    save_credential,
+    unlock_vault,
 )
 
 
-class TestCredentialCRUD(unittest.TestCase):
+class TestCredentialCRUD(VaultTestCase):
 
     def setUp(self):
-        self.temp_dir = tempfile.TemporaryDirectory()
-        self.db_path = Path(self.temp_dir.name) / "crud.db"
-
-        self.patcher = patch.object(
-            database, "DATABASE_PATH", self.db_path
-        )
-        self.patcher.start()
-
+        super().setUp()
         initialize_vault("TestPassword123!")
         self.session = unlock_vault("TestPassword123!")
 
     def tearDown(self):
         self.session.lock()
-        self.patcher.stop()
-        self.temp_dir.cleanup()
+        super().tearDown()
 
     def test_add_and_view(self):
         credential_id = save_credential(
@@ -47,7 +35,10 @@ class TestCredentialCRUD(unittest.TestCase):
 
         self.assertEqual(credential["data"]["service"], "GitHub")
         self.assertNotIn("password", credential["data"])
-        self.assertEqual(reveal_credential_password(credential_id, "TestPassword123!", self.session), "secret123")
+        self.assertEqual(
+            reveal_credential_password(credential_id, "TestPassword123!", self.session),
+            "secret123",
+        )
 
     def test_edit_credential(self):
         credential_id = save_credential(

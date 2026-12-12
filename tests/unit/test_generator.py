@@ -1,5 +1,8 @@
 import unittest
+
 from vaultx.core.generator import generate_password
+
+
 class TestPasswordGenerator(unittest.TestCase):
     
     def test_password_length(self):

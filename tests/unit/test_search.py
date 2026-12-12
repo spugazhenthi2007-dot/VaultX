@@ -1,4 +1,3 @@
-
 import unittest
 
 from vaultx.core.search import search_credentials

@@ -1,7 +1,8 @@
 import unittest
 
 from vaultx.core.clipboard import (
-    copy_secret, clear_current_clipboard_if_unchanged,
+    clear_current_clipboard_if_unchanged,
+    copy_secret,
 )
 
 

@@ -3,7 +3,7 @@ import unittest
 
 from cryptography.exceptions import InvalidTag
 
-from vaultx.crypto.encryption import encrypt_data, decrypt_data, credential_aad
+from vaultx.crypto.encryption import credential_aad, decrypt_data, encrypt_data
 
 
 class TestEncryption(unittest.TestCase):

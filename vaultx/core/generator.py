@@ -1,5 +1,7 @@
 import secrets
 import string
+
+
 def generate_password(
     length=16,
     use_upper=True,

@@ -2,7 +2,7 @@ import unittest
 
 from cryptography.exceptions import InvalidTag
 
-from vaultx.crypto.legacy import encrypt_legacy_data, decrypt_legacy_data
+from vaultx.crypto.legacy import decrypt_legacy_data, encrypt_legacy_data
 
 
 class TestLegacyEncryption(unittest.TestCase):

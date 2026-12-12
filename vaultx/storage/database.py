@@ -8,7 +8,8 @@ import os
 import shutil
 import sqlite3
 import sys
-from contextlib import contextmanager
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager, suppress
 from pathlib import Path
 
 
@@ -41,22 +42,18 @@ def _migrate_database_location_if_needed(database_path: Path) -> None:
     # A copy is retained at the old location as a recovery fallback.
     shutil.copy2(legacy_path, database_path)
     if os.name != "nt":
-        try:
+        with suppress(OSError):
             database_path.chmod(0o600)
-        except OSError:
-            pass
 
 
 @contextmanager
-def get_connection():
+def get_connection() -> Iterator[sqlite3.Connection]:
     database_path = Path(DATABASE_PATH)
     _migrate_database_location_if_needed(database_path)
     database_path.parent.mkdir(parents=True, exist_ok=True)
     if os.name != "nt":
-        try:
+        with suppress(OSError):
             database_path.parent.chmod(0o700)
-        except OSError:
-            pass
 
     connection = sqlite3.connect(database_path, timeout=10)
     try:
@@ -70,13 +67,11 @@ def get_connection():
     finally:
         connection.close()
         if os.name != "nt" and database_path.exists():
-            try:
+            with suppress(OSError):
                 database_path.chmod(0o600)
-            except OSError:
-                pass
 
 
-def initialize_database():
+def initialize_database() -> None:
     with get_connection() as connection:
         connection.execute("""
             CREATE TABLE IF NOT EXISTS credentials (
@@ -115,7 +110,7 @@ def initialize_database():
             )
 
 
-def save_protected_dek(protected_dek):
+def save_protected_dek(protected_dek: dict) -> bool:
     with get_connection() as connection:
         cursor = connection.execute("""
             INSERT OR IGNORE INTO vault_key
@@ -130,7 +125,7 @@ def save_protected_dek(protected_dek):
         return cursor.rowcount == 1
 
 
-def get_protected_dek():
+def get_protected_dek() -> dict | None:
     with get_connection() as connection:
         row = connection.execute("""
             SELECT version, salt, nonce, wrapped_dek
@@ -146,7 +141,7 @@ def get_protected_dek():
     }
 
 
-def save_master_verifier(password_hash):
+def save_master_verifier(password_hash: str) -> bool:
     with get_connection() as connection:
         cursor = connection.execute("""
             INSERT OR IGNORE INTO vault_auth (id, password_hash)
@@ -155,7 +150,7 @@ def save_master_verifier(password_hash):
         return cursor.rowcount == 1
 
 
-def get_master_verifier():
+def get_master_verifier() -> dict | None:
     with get_connection() as connection:
         row = connection.execute(
             "SELECT password_hash FROM vault_auth WHERE id = 1"
@@ -163,7 +158,7 @@ def get_master_verifier():
     return {"password_hash": row[0]} if row else None
 
 
-def add_credential(encrypted_data):
+def add_credential(encrypted_data: dict) -> int:
     """Legacy/raw repository insertion retained for migration tests."""
     with get_connection() as connection:
         cursor = connection.execute("""
@@ -174,10 +169,12 @@ def add_credential(encrypted_data):
             encrypted_data["nonce"],
             encrypted_data["ciphertext"],
         ))
+        if cursor.lastrowid is None:  # pragma: no cover - SQLite assigns ids
+            raise RuntimeError("SQLite did not return a row id for the new credential.")
         return cursor.lastrowid
 
 
-def get_all_credentials():
+def get_all_credentials() -> list[tuple]:
     with get_connection() as connection:
         return connection.execute("""
             SELECT id, salt, nonce, ciphertext, created_at, aad_version
@@ -185,7 +182,7 @@ def get_all_credentials():
         """).fetchall()
 
 
-def delete_credential(credential_id):
+def delete_credential(credential_id: int) -> bool:
     with get_connection() as connection:
         cursor = connection.execute(
             "DELETE FROM credentials WHERE id = ?", (credential_id,)
@@ -193,7 +190,7 @@ def delete_credential(credential_id):
         return cursor.rowcount > 0
 
 
-def migrate_legacy_credentials(transform):
+def migrate_legacy_credentials(transform: Callable[[tuple], dict]) -> int:
     """Atomically migrate legacy and unbound DEK records to AAD v1."""
     migrated_count = 0
     with get_connection() as connection:

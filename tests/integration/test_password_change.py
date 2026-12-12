@@ -1,43 +1,31 @@
-
-import tempfile
 import unittest
-from pathlib import Path
 from unittest.mock import patch
 
-from vaultx.storage import database
+from tests.helpers import VaultTestCase
 from vaultx.core.manager import (
     initialize_vault,
-    unlock_vault,
-    save_credential,
     load_credentials,
     reveal_credential_password,
+    save_credential,
+    unlock_vault,
 )
 from vaultx.core.password_management import change_master_password
+from vaultx.storage import database
 
 
-class TestMasterPasswordChange(unittest.TestCase):
+class TestMasterPasswordChange(VaultTestCase):
 
     def setUp(self):
-        self.temp_dir = tempfile.TemporaryDirectory()
-        self.db_path = Path(self.temp_dir.name) / "password_change.db"
-
-        self.patcher = patch.object(
-            database, "DATABASE_PATH", self.db_path
-        )
-        self.patcher.start()
-
+        super().setUp()
         self.old_password = "OriginalPassword123!"
         self.new_password = "NewSecurePassword456!"
-
         initialize_vault(self.old_password)
         self.session = unlock_vault(self.old_password)
 
     def tearDown(self):
         if self.session._active:
             self.session.lock()
-
-        self.patcher.stop()
-        self.temp_dir.cleanup()
+        super().tearDown()
 
     def test_successful_password_change(self):
         original_dek = self.session._get_key()
@@ -135,12 +123,11 @@ class TestMasterPasswordChange(unittest.TestCase):
         with patch(
             "vaultx.core.password_management.rewrap_dek",
             side_effect=RuntimeError("Simulated failure"),
-        ):
-            with self.assertRaises(RuntimeError):
-                change_master_password(
-                    self.old_password,
-                    self.new_password,
-                )
+        ), self.assertRaises(RuntimeError):
+            change_master_password(
+                self.old_password,
+                self.new_password,
+            )
 
         self.assertEqual(database.get_protected_dek(), before)
 

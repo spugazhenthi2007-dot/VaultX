@@ -1,40 +1,27 @@
-
 import json
-import tempfile
 import unittest
-from pathlib import Path
-from unittest.mock import patch
 
-from vaultx.storage import database
-from vaultx.core.authentication import create_master_verifier
-from vaultx.core.manager import unlock_vault, load_credentials, reveal_credential_password
-from vaultx.crypto.legacy import encrypt_legacy_data
+from cryptography.exceptions import InvalidTag
+
+from tests.helpers import VaultTestCase
+from vaultx.core.authentication import create_master_verifier, unlock_vault_key
+from vaultx.core.manager import load_credentials, reveal_credential_password, unlock_vault
 from vaultx.crypto.encryption import encrypt_data
-from vaultx.core.authentication import unlock_vault_key
-from vaultx.core.manager import reveal_credential_password
+from vaultx.crypto.legacy import encrypt_legacy_data
+from vaultx.storage import database
 
 
-class TestLegacyMigration(unittest.TestCase):
+class TestLegacyMigration(VaultTestCase):
 
     def setUp(self):
-        self.temp_dir = tempfile.TemporaryDirectory()
-        self.db_path = Path(self.temp_dir.name) / "test_vault.db"
-
-        self.path_patcher = patch.object(
-            database, "DATABASE_PATH", self.db_path
-        )
-        self.path_patcher.start()
-
+        super().setUp()
         database.initialize_database()
-
         self.password = "MigrationPassword123!"
-
         verifier = create_master_verifier(self.password)
         database.save_master_verifier(verifier["password_hash"])
 
     def tearDown(self):
-        self.path_patcher.stop()
-        self.temp_dir.cleanup()
+        super().tearDown()
 
     def add_legacy_credential(self, service, username, password):
         plaintext = json.dumps({
@@ -90,7 +77,7 @@ class TestLegacyMigration(unittest.TestCase):
 
         before = database.get_all_credentials()
 
-        with self.assertRaises(Exception):
+        with self.assertRaises(InvalidTag):
             unlock_vault(self.password)
 
         after = database.get_all_credentials()
@@ -135,7 +122,9 @@ class TestLegacyMigration(unittest.TestCase):
 
         session = unlock_vault(self.password)
         try:
-            row = next(row for row in database.get_all_credentials() if row[0] == credential_id)
+            row = next(
+                row for row in database.get_all_credentials() if row[0] == credential_id
+            )
             self.assertEqual(row[5], 1)
             self.assertEqual(
                 reveal_credential_password(credential_id, self.password, session),

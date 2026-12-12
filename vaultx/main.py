@@ -1,6 +1,6 @@
 """Launch the local VaultX desktop password vault."""
 
-from tkinter import Tk, TclError
+from tkinter import TclError, Tk
 
 from vaultx.interfaces.app import VaultXApp
 

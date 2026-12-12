@@ -4,33 +4,32 @@ import hmac
 import json
 from dataclasses import asdict, is_dataclass
 
-from vaultx.core.credential import Credential
 from vaultx.core.authentication import (
     create_vault_key,
     unlock_vault_key,
     verify_master_password,
 )
+from vaultx.core.credential import Credential
 from vaultx.crypto.encryption import (
-    encrypt_data,
-    decrypt_data,
     credential_aad,
+    decrypt_data,
+    encrypt_data,
 )
 from vaultx.crypto.legacy import decrypt_legacy_data
-from vaultx.storage.database import (
-    initialize_database,
-    get_protected_dek,
-    save_protected_dek,
-    get_master_verifier,
-    get_all_credentials,
-    delete_credential,
-    migrate_legacy_credentials,
-)
 from vaultx.storage.credential_repository import (
+    get_encrypted_credential_by_id,
     insert_encrypted_credential,
     update_encrypted_credential,
-    get_encrypted_credential_by_id,
 )
-
+from vaultx.storage.database import (
+    delete_credential,
+    get_all_credentials,
+    get_master_verifier,
+    get_protected_dek,
+    initialize_database,
+    migrate_legacy_credentials,
+    save_protected_dek,
+)
 
 ALLOWED_FIELDS = {
     "service", "username", "password", "url",
@@ -224,7 +223,9 @@ def reveal_credential_password(
         raise RuntimeError("Vault key is unavailable.")
     reauthenticated_key = unlock_vault_key(master_password, protected_dek)
     if not hmac.compare_digest(session_key, reauthenticated_key):
-        raise PermissionError("The unlocked session is no longer current. Lock and unlock the vault.")
+        raise PermissionError(
+            "The unlocked session is no longer current. Lock and unlock the vault."
+        )
 
     record = get_encrypted_credential_by_id(credential_id)
     if record is None:
