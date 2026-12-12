@@ -1,74 +1,71 @@
-# VaultX Threat Model
+# VaultX threat model
 
-## Project scope
+## Scope and assumptions
 
-VaultX is a local-first desktop password generator and encrypted password vault. The current product stores credentials in local SQLite. Browser integration is a later Chromium-only milestone; other browsers are deferred.
+VaultX protects a local vault against a lost powered-off device and a copied
+database when the master passphrase is strong. The operating system, Python
+runtime, and user account are trusted while the vault is locked. The user
+stores the recovery key offline and treats CSV exports and backups as
+sensitive. See [SECURITY_EVALUATION.md](SECURITY_EVALUATION.md) for test
+evidence.
 
-## Assets
+## Attacker profiles
 
-- Master password and derived key-encryption key (KEK)
-- Random data-encryption key (DEK)
-- Credential names, usernames, URLs, categories, notes and passwords
-- SQLite database and backups
-- Clipboard contents
-- Unlocked session key material
+1. A thief with a powered-off laptop.
+2. An attacker with a copy of the database or a backup.
+3. Local malware running as the current user.
+4. Someone at the unlocked keyboard.
+5. A supply-chain attacker compromising a dependency or build.
 
-## Threat actors and scenarios
+## STRIDE by asset
 
-- Someone obtains a copy of the SQLite database.
-- Someone attempts offline guessing against a copied vault.
-- An attacker modifies, truncates, or swaps encrypted database records.
-- Malware running as the current user reads process memory or the clipboard.
-- Another person uses the application while the vault is unlocked.
-- A user accidentally copies a password and leaves it in the clipboard.
+| Asset | Spoofing | Tampering | Repudiation | Information disclosure | Denial of service | Elevation of privilege |
+|---|---|---|---|---|---|---|
+| Master password | Keylogger risk | N/A | Audit event only | Memory/UI risk | Throttle at keyboard | Host compromise |
+| Recovery key | Theft or imitation | Checksum detects input errors | No non-repudiation | Offline storage risk | Can be destroyed | Host compromise |
+| DEK/sub-keys in memory | Session authentication | GCM/HMAC detect corruption | No forensic guarantee | Python copies may remain | Lock clears best-effort | Same-user malware |
+| DB file | Password slot gates unlock | GCM, row AAD, whole-vault HMAC | Audit does not prove authorship | Encrypted at rest | Deletion/corruption | Filesystem/OS risk |
+| Backups | Password/recovery verification | Verified before restore | Backup timestamps only | Encrypted but highly sensitive | Loss or deletion | Filesystem/OS risk |
+| Clipboard | Other process can replace it | Conditional clearing only | No clipboard provenance | History/screen readers | Clipboard provider failure | Same-user malware |
+| UI windows | Re-authentication | Screen capture blocking best effort | Structured audit events | Shoulder surfing/screenshots | Tk/desktop failure | Host compromise |
+| CSV files | User-controlled input | Validation and warnings | Export is user action | Plaintext by design | Huge/malformed input | Import parser boundary |
+| Logs | Process identity is local | Rotating file can be altered | Events are not proof | API accepts no free text | Disk exhaustion | Filesystem/OS risk |
+| Breach-check network | TLS/provider trust | HTTPS response not vault data | No remote audit claim | Only password hash prefix is sent | Network failure | Dependency/provider risk |
+| Dependencies | Package provenance | Hash-pinned lock and audits | Build records | Malicious package can read all | Vulnerable package | Supply-chain code execution |
 
-## Security goals
+## Attack tree: obtain a stored password
 
-- Keep credential values encrypted at rest.
-- Require the master password to unlock the DEK.
-- Require master-password re-authentication for individual password reveal/copy.
-- Keep passwords out of list/search results and normal UI listings.
-- Authenticate ciphertext and bind each credential payload to its database row ID.
-- Keep database files under the current user's application-data directory.
-- Minimize clipboard exposure with conditional timed clearing.
-- Keep credentials local; no cloud synchronization is part of the current scope.
+```mermaid
+flowchart TD
+    ROOT[Obtain stored password]
+    ROOT --> DB[Copy database]
+    ROOT --> MEM[Read unlocked process memory]
+    ROOT --> UI[Observe reveal or clipboard]
+    ROOT --> REC[Steal recovery key]
+    DB --> GUESS[Offline guessing]
+    DB --> TAMPER[Tamper to bypass checks]
+    MEM --> MAL[Same-user malware]
+```
 
-## Implemented controls
+| Branch | Mitigation or accepted risk |
+|---|---|
+| Database copy / guessing | Argon2id bounds, strong passphrase guidance, separate wrapped DEK |
+| Database tampering | AES-GCM, row-bound AAD, whole-vault integrity tag |
+| Memory | Mutable session buffer and lock are best effort; immutable Python copies remain a limitation |
+| UI/clipboard | Masked lists, re-authentication, timed conditional clearing, optional capture blocking |
+| Recovery key | Human-friendly checksum; user must store it offline |
+| Malware/keylogger | Explicit non-goal while host/account is compromised |
 
-- Argon2id-based KEK derivation.
-- Random 256-bit DEK protected by AES-256-GCM.
-- AES-256-GCM for credential payloads with fresh nonces.
-- Credential row ID included as AES-GCM additional authenticated data (AAD).
-- Additive database schema migration for AAD versioning and legacy record conversion.
-- Password values omitted from listing APIs.
-- Re-authentication before password reveal.
-- Best-effort clipboard clearing only when the clipboard still contains the copied value.
-- Failed authentication attempts are throttled as a speed bump for someone at
-  the keyboard. This does not protect against offline attacks on a copied
-  database; Argon2id and master-password strength provide that protection.
-- Settings are defensively loaded and atomically saved without secret material.
-- The application uses a process-lifetime single-instance lock and best-effort
-  Windows file ACL tightening.
-- Temporary-database unit and integration tests.
+## Throttle and memory limitations
 
-## Known limitations
+Failed interactive authentication is throttled as a speed bump for someone at
+the keyboard. It does not make a copied database resistant to offline guesses;
+Argon2id cost and passphrase entropy do that. Python cannot guarantee complete
+zeroization of immutable strings or every temporary cryptographic copy.
 
-- Python cannot guarantee complete zeroization of immutable key or password copies in process memory.
-- Python cannot guarantee secret erasure from process memory; the security-lab
-  memory-forensics test measures the real exposure.
-- Clipboard clearing is best-effort; desktop operating systems do not provide a portable atomic compare-and-clear operation.
-- A compromised operating-system account, keylogger, screen capture tool, or malware running as the user can access data while the vault is unlocked or after it is revealed.
-- The database directory inherits the current user's Windows LocalAppData access controls; this project does not currently configure custom Windows ACLs.
-- Backups and recovery are not yet implemented. Losing the master password can make the vault unrecoverable.
-- The application has not undergone an independent security audit.
-- Browser extension and native messaging integration are not implemented yet.
+## Explicit non-goals
 
-## Out of scope
-
-- Cloud synchronization.
-- Protection against a fully compromised host operating system.
-- Firefox, Safari and non-Chromium browser support in the current milestone.
-
-## Review status
-
-This is a living threat model. Update it as the application, backup/recovery, and browser integration evolve.
+Cloud synchronization, a fully compromised operating system, keyloggers,
+malware running as the user, unlocked-workstation protection, guaranteed
+clipboard erasure, guaranteed screen-capture prevention, independent audit,
+and browser/native-messaging integration are out of scope.

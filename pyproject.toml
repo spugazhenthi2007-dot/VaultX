@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "vaultx"
-version = "0.2.0"
+dynamic = ["version"]
 description = "Local-first encrypted password generator and vault"
 requires-python = ">=3.11"
 dependencies = [
@@ -33,6 +33,9 @@ vaultx = "vaultx.main:main"
 
 [tool.setuptools.packages.find]
 include = ["vaultx*"]
+
+[tool.setuptools.dynamic]
+version = {attr = "vaultx.__version__"}
 
 [tool.setuptools.package-data]
 vaultx = ["data/*.txt"]

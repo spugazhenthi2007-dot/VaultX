@@ -1,41 +1,51 @@
-# VaultX manual security checks
+# VaultX manual test checklist
 
-## Auto-lock
+Use disposable vaults and canary values only. Record OS, Python version, and
+result for each release.
 
-1. Unlock a vault and leave it idle until the configured timeout.
-2. Confirm the status bar warns during the final 30 seconds.
-3. Confirm the vault locks and the unlock screen returns.
-4. With minimize locking enabled, minimize the window and confirm it locks.
+## First run and recovery
 
-## Secure clipboard (Windows)
+- [ ] Create a vault with a six-word-or-longer passphrase.
+- [ ] Store the recovery key offline; verify it unlocks and permits a password change.
+- [ ] Verify the old recovery key no longer unlocks after replacement.
+- [ ] Generate both a random password and an EFF-wordlist passphrase.
 
-1. Copy a password from VaultX.
-2. Press `Win+V`; the password must not appear in clipboard history.
-3. Paste the password during the configured timeout.
-4. Confirm the clipboard is empty after the timeout.
+## UI, auto-lock, and capture
 
-## Screen capture (optional Windows feature)
+- [ ] Lists/search show metadata only; passwords and notes remain hidden.
+- [ ] Reveal/copy requires re-authentication and lock returns to the unlock screen.
+- [ ] Idle timeout locks; the final warning appears.
+- [ ] Minimize locking works when enabled.
+- [ ] Enable capture protection and verify screen capture/sharing is blocked or black.
+- [ ] Win+L, task switching, and closing the app do not leave a revealed value visible.
 
-1. Enable screen-capture protection.
-2. Capture the VaultX window or start screen sharing.
-3. Confirm the protected window is black or excluded.
+## Clipboard
 
-## Generator and recovery
+- [ ] Copy a canary password and paste it during the configured window.
+- [ ] Confirm it is conditionally cleared after timeout.
+- [ ] Press Win+V and verify the password is not added to history where the
+      platform supports the protection.
+- [ ] Replace the clipboard before timeout and confirm VaultX does not clear
+      the replacement.
 
-1. Create a vault with the strength meter and use **Suggest passphrase**.
-2. Verify the recovery key is displayed once and the new vault unlocks.
-3. Use **Forgot password? Use recovery key**, set a replacement password,
-   and confirm the old recovery key no longer works.
+## Backup, restore, and migration
 
-## Backup and restore
+- [ ] Use Backup now; verify the backup is a readable VaultX database.
+- [ ] Restore only after both confirmation prompts and verify the safety copy.
+- [ ] Open a copy of a previous-release v1 vault; verify automatic backup and
+      identical records after migration.
+- [ ] Test wrong password, damaged backup, and tampered record rejection.
 
-1. Use Backup now and verify the encrypted backup opens as a VaultX database.
-2. Restore a backup only after the two replacement confirmations.
-3. Confirm the safety copy is present beside the live database.
+## CSV and optional network feature
 
-## CSV warnings
+- [ ] Import malformed, duplicate, and formula-like CSV rows and review warnings.
+- [ ] Export only after acknowledging plaintext output; protect/delete the file.
+- [ ] Enable breach checking and confirm network failure is handled without
+      blocking local vault use.
 
-1. Import a CSV and review skipped rows and duplicate warnings.
-2. Export only after acknowledging that the output is plaintext.
-3. Confirm exported cells beginning with `=`, `+`, `-`, `@`, tab, or CR are
-   prefixed with an apostrophe.
+## Security lab and release hygiene
+
+- [ ] Run the L1-L5 scripts in `security_lab/` against throw-away vaults only.
+- [ ] Follow `security_lab/manual_checklist.md` for filesystem, thumbnails,
+      logs, screenshots, and memory-dump review.
+- [ ] Verify `python -m vaultx --version` and `vaultx --version`.
