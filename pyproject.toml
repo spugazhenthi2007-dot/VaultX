@@ -24,6 +24,9 @@ dev = [
     "pip-tools",
     "coverage",
 ]
+security = [
+    "keyring>=25.0.0",
+]
 
 [project.scripts]
 vaultx = "vaultx.main:main"

@@ -10,6 +10,7 @@ from typing import Literal
 from vaultx.core.audit import Event, log_event
 from vaultx.core.credential import Credential
 from vaultx.core.password_policy import enforce_master_password
+from vaultx.core.rollback_anchor import check_anchor, record_anchor
 from vaultx.core.session import VaultSession
 from vaultx.core.throttle import AttemptThrottle
 from vaultx.crypto import record_crypto
@@ -281,6 +282,19 @@ def vault_state() -> Literal["none", "needs_migration", "ready"]:
     return "ready"
 
 
+def record_session_anchor(session: VaultSession) -> None:
+    """Record the current write counter when an unlocked session is locked."""
+    if not session.is_active:
+        return
+    try:
+        with database.get_connection() as connection:
+            header = vault_store.read_header(connection)
+    except Exception:  # rollback anchoring must never prevent locking
+        return
+    if header is not None and header["vault_id"] == session.vault_id:
+        record_anchor(session.vault_id, header["write_counter"])
+
+
 def initialize_vault(
     master_password: str,
     *,
@@ -370,6 +384,8 @@ def unlock_vault(master_password: str) -> VaultSession:
     _THROTTLE.record_success()
     log_event(Event.UNLOCK_OK)
     session = VaultSession(dek, vault_id)
+    session._rollback_warning = check_anchor(vault_id, header["write_counter"])
+    record_anchor(vault_id, header["write_counter"])
     from vaultx.core.password_management import upgrade_kdf_if_needed
 
     upgrade_kdf_if_needed(password, session)
@@ -408,6 +424,8 @@ def unlock_with_recovery_key(recovery_key: str) -> VaultSession:
     _THROTTLE.record_success()
     log_event(Event.RECOVERY_UNLOCK)
     session = VaultSession(dek, vault_id)
+    session._rollback_warning = check_anchor(vault_id, header["write_counter"])
+    record_anchor(vault_id, header["write_counter"])
     session._recovery_unlocked = True
     return session
 

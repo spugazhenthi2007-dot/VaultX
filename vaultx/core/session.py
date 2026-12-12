@@ -36,6 +36,7 @@ class VaultSession:
         self._clock = clock
         self._last_activity = clock()
         self._recovery_unlocked = False
+        self._rollback_warning = False
 
     def _get_key(self) -> bytes:
         """Return a copy of the DEK or raise if the session is locked."""
@@ -60,6 +61,11 @@ class VaultSession:
     @property
     def is_active(self) -> bool:
         return self._active
+
+    @property
+    def rollback_warning(self) -> bool:
+        """Whether the keyring observed an older copy of this vault."""
+        return self._rollback_warning
 
     def touch(self) -> None:
         """Record activity for idle-timeout tracking."""

@@ -16,6 +16,7 @@ from vaultx.core.generator import generate_password
 from vaultx.core.manager import (
     initialize_vault,
     load_credentials,
+    record_session_anchor,
     remove_credential,
     reveal_credential_password,
     save_credential,
@@ -24,6 +25,7 @@ from vaultx.core.manager import (
 )
 from vaultx.core.search import search_credentials
 from vaultx.core.settings import load_settings
+from vaultx.core.window_protect import set_capture_excluded, top_level_handle
 from vaultx.errors import ThrottledError
 from vaultx.storage import database
 from vaultx.storage.database import initialize_database
@@ -43,6 +45,7 @@ class VaultXApp:
         initialize_database()
         configure_logging(database.DATABASE_PATH.parent)
         self.root.report_callback_exception = tk_report_callback_exception
+        self._apply_capture_protection(self.root)
         self.root.protocol("WM_DELETE_WINDOW", self._close)
         self.root.bind_all("<Key>", self._activity)
         self.root.bind_all("<Button>", self._activity)
@@ -51,6 +54,13 @@ class VaultXApp:
         self._tick()
         self.root.after(2000, self._check_workstation)
         self._show_start_screen()
+
+    def _apply_capture_protection(self, window):
+        if not self.settings.block_screen_capture:
+            return
+        handle = top_level_handle(window.winfo_id())
+        if handle is not None:
+            set_capture_excluded(handle, True)
 
     def _activity(self, event=None):
         if self.session is None or not self.session.is_active:
@@ -164,6 +174,12 @@ class VaultXApp:
         try:
             self.session = unlock_vault(password)
             self._show_dashboard()
+            if self.session.rollback_warning:
+                messagebox.showwarning(
+                    "VaultX warning",
+                    "This vault is older than the last one you opened. It may "
+                    "have been restored from a backup or tampered with.",
+                )
         except ThrottledError as exc:
             messagebox.showerror(
                 "VaultX",
@@ -411,6 +427,7 @@ class VaultXApp:
         window.transient(self.root)
         window.grab_set()
         window.geometry("440x130")
+        self._apply_capture_protection(window)
         ttk.Label(
             window, text="Password (hidden by default)"
         ).pack(anchor="w", padx=14, pady=(14, 4))
@@ -474,6 +491,7 @@ class VaultXApp:
                 pass
         self._reveal_windows.clear()
         if self.session and self.session.is_active:
+            record_session_anchor(self.session)
             self.session.lock()
         self.session = None
         self._status_text.set(reason)
@@ -483,6 +501,7 @@ class VaultXApp:
         clear_current_clipboard_if_unchanged()
         self._generated_password = ""  # nosec B105
         if self.session and self.session.is_active:
+            record_session_anchor(self.session)
             self.session.lock()
         self.session = None
         self.root.destroy()

@@ -8,8 +8,10 @@ from vaultx.core.audit import log_event
 from vaultx.core.autolock import should_autolock
 from vaultx.core.clipboard_win import ClipboardError, WindowsSecureClipboard
 from vaultx.core.password_policy import evaluate_master_password
+from vaultx.core.rollback_anchor import check_anchor, record_anchor
 from vaultx.core.settings import Settings, load_settings, save_settings
 from vaultx.core.throttle import DELAYS, delay_for_attempt
+from vaultx.core.window_protect import set_capture_excluded
 
 
 class TestSettings(unittest.TestCase):
@@ -77,6 +79,32 @@ class TestPhase3SmallControls(unittest.TestCase):
     def test_windows_clipboard_rejects_other_platforms(self):
         with self.assertRaises(ClipboardError):
             WindowsSecureClipboard()
+
+    @patch("vaultx.core.rollback_anchor._backend")
+    def test_rollback_anchor_warns_only_on_older_counter(self, backend):
+        class FakeKeyring:
+            value = None
+
+            @classmethod
+            def get_password(cls, _service, _key):
+                return cls.value
+
+            @classmethod
+            def set_password(cls, _service, _key, value):
+                cls.value = value
+
+        backend.return_value = FakeKeyring
+        vault_id = b"0123456789abcdef"
+        record_anchor(vault_id, 8)
+        self.assertTrue(check_anchor(vault_id, 7))
+        self.assertFalse(check_anchor(vault_id, 8))
+        record_anchor(vault_id, 10)
+        self.assertTrue(check_anchor(vault_id, 9))
+
+    def test_capture_protection_validates_off_windows(self):
+        with patch("vaultx.core.window_protect.sys.platform", "linux"):
+            self.assertFalse(set_capture_excluded(1, True))
+            self.assertFalse(set_capture_excluded(0, True))
 
 
 if __name__ == "__main__":
