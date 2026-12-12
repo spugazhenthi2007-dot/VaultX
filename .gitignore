@@ -1,0 +1,25 @@
+# Python environments and caches
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+*$py.class
+
+# Test and tooling outputs
+.pytest_cache/
+.coverage
+htmlcov/
+.mypy_cache/
+.ruff_cache/
+
+# Local vault data and backups
+vaultx.db
+vaultx.db-shm
+vaultx.db-wal
+*.vaultx-backup
+
+# IDE / OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
