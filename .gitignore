@@ -32,6 +32,7 @@ Thumbs.db
 settings.json
 vaultx.log*
 security_lab/output/
+security_lab/output/*
 .hypothesis/
 requirements.lock.bak
 dist/

@@ -1,0 +1,1 @@
+"""Display-dependent GUI tests."""

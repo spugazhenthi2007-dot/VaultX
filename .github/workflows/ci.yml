@@ -27,3 +27,7 @@ jobs:
       - name: Tests (Windows)
         if: runner.os == 'Windows'
         run: python -m unittest discover -s tests -t . -v
+      - name: Coverage gate
+        run: |
+          coverage run -m unittest discover -s tests -t .
+          coverage report --fail-under=90

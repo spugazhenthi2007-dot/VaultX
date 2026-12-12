@@ -32,6 +32,10 @@ class VaultTestCase(unittest.TestCase):
         self.db_path = Path(self.temp_dir.name) / "test.db"
         self._path_patcher = patch.object(database, "DATABASE_PATH", self.db_path)
         self._path_patcher.start()
+        self.assertEqual(
+            Path(database.DATABASE_PATH).resolve().parent,
+            self.db_path.resolve().parent,
+        )
         self._kdf_patcher = patch.object(
             kdf, "DEFAULT_PARAMS", FAST_KDF_PARAMS
         )
