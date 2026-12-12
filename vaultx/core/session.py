@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import gc
 import time
 from collections.abc import Callable
 
@@ -74,6 +75,7 @@ class VaultSession:
             for index in range(len(buffer)):
                 buffer[index] = 0
         self._active = False
+        gc.collect()
 
     def __repr__(self) -> str:
         state = "active" if self._active else "locked"

@@ -43,11 +43,19 @@ VaultX is a local-first desktop password generator and encrypted password vault.
 - Password values omitted from listing APIs.
 - Re-authentication before password reveal.
 - Best-effort clipboard clearing only when the clipboard still contains the copied value.
+- Failed authentication attempts are throttled as a speed bump for someone at
+  the keyboard. This does not protect against offline attacks on a copied
+  database; Argon2id and master-password strength provide that protection.
+- Settings are defensively loaded and atomically saved without secret material.
+- The application uses a process-lifetime single-instance lock and best-effort
+  Windows file ACL tightening.
 - Temporary-database unit and integration tests.
 
 ## Known limitations
 
 - Python cannot guarantee complete zeroization of immutable key or password copies in process memory.
+- Python cannot guarantee secret erasure from process memory; the security-lab
+  memory-forensics test measures the real exposure.
 - Clipboard clearing is best-effort; desktop operating systems do not provide a portable atomic compare-and-clear operation.
 - A compromised operating-system account, keylogger, screen capture tool, or malware running as the user can access data while the vault is unlocked or after it is revealed.
 - The database directory inherits the current user's Windows LocalAppData access controls; this project does not currently configure custom Windows ACLs.

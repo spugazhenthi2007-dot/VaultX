@@ -1,20 +1,27 @@
 """Best-effort clipboard copying with conditional timed clearing."""
 
+import sys
 import threading
+
+from vaultx.core.clipboard_win import ClipboardError, WindowsSecureClipboard
 
 _clipboard_lock = threading.RLock()
 _copy_generation = 0
 _current_secret = None
 _current_clipboard = None
+_last_secure = False
 
 
 class ClipboardUnavailableError(RuntimeError):
     pass
 
 
-def _resolve_clipboard(clipboard):
-    if clipboard is not None:
-        return clipboard
+def secure_clipboard_active() -> bool:
+    """Return True when the last resolution used Windows history exclusion."""
+    return _last_secure
+
+
+def _pyperclip_adapter():
     try:
         import pyperclip  # type: ignore[import-untyped]
         return pyperclip
@@ -22,6 +29,23 @@ def _resolve_clipboard(clipboard):
         raise ClipboardUnavailableError(
             "Install pyperclip to use clipboard copying."
         ) from exc
+
+
+def _resolve_clipboard(clipboard):
+    global _last_secure
+    if clipboard is not None:
+        _last_secure = False
+        return clipboard
+    if sys.platform == "win32":
+        try:
+            adaptor = WindowsSecureClipboard()
+        except (ClipboardError, AttributeError, OSError):
+            _last_secure = False
+        else:
+            _last_secure = True
+            return adaptor
+    _last_secure = False
+    return _pyperclip_adapter()
 
 
 def clear_current_clipboard_if_unchanged() -> bool:
@@ -69,12 +93,21 @@ def copy_secret(
         from threading import Timer
         timer_factory = Timer
 
-    global _copy_generation, _current_secret, _current_clipboard
+    global _copy_generation, _current_secret, _current_clipboard, _last_secure
     with _clipboard_lock:
         _copy_generation += 1
         generation = _copy_generation
         try:
             clipboard.copy(secret)
+        except ClipboardError:
+            clipboard = _pyperclip_adapter()
+            _last_secure = False
+            try:
+                clipboard.copy(secret)
+            except Exception as exc:
+                raise ClipboardUnavailableError(
+                    "The system clipboard is unavailable."
+                ) from exc
         except Exception as exc:
             raise ClipboardUnavailableError(
                 "The system clipboard is unavailable."

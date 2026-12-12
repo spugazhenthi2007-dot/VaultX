@@ -4,7 +4,10 @@ from __future__ import annotations
 
 import hmac
 
+from vaultx.core.audit import Event, log_event
+from vaultx.core.password_policy import enforce_master_password
 from vaultx.core.session import VaultSession
+from vaultx.core.throttle import AttemptThrottle
 from vaultx.crypto import kdf
 from vaultx.crypto.key_slots import (
     SLOT_PASSWORD,
@@ -18,11 +21,21 @@ from vaultx.crypto.key_slots import (
 from vaultx.crypto.recovery_key import format_recovery_key
 from vaultx.errors import (
     InvalidMasterPasswordError,
+    ThrottledError,
     VaultNotFoundError,
 )
 from vaultx.storage import database, vault_store
 
 _AUTH_FAILURE = "Incorrect master password or damaged vault."
+_THROTTLE = AttemptThrottle()
+
+
+def _check_throttle() -> None:
+    try:
+        _THROTTLE.check()
+    except ThrottledError:
+        log_event(Event.THROTTLED)
+        raise
 
 
 def _require_new_password(value: object) -> str:
@@ -69,16 +82,25 @@ def change_master_password(
     if not isinstance(current_password, str) or not current_password.strip():
         raise ValueError("Current master password is required.")
     replacement = _require_new_password(new_password)
+    enforce_master_password(replacement)
+    _check_throttle()
 
-    with database.transaction() as connection:
-        dek = _authenticate(connection, current_password, session)
-        header = vault_store.read_header(connection)
-        if header is None:
-            raise VaultNotFoundError("Vault has not been initialized.")
-        vault_store.write_slot(
-            connection,
-            create_password_slot(dek, header["vault_id"], replacement),
-        )
+    try:
+        with database.transaction() as connection:
+            dek = _authenticate(connection, current_password, session)
+            header = vault_store.read_header(connection)
+            if header is None:
+                raise VaultNotFoundError("Vault has not been initialized.")
+            vault_store.write_slot(
+                connection,
+                create_password_slot(dek, header["vault_id"], replacement),
+            )
+    except InvalidMasterPasswordError:
+        _THROTTLE.record_failure()
+        log_event(Event.UNLOCK_FAIL)
+        raise
+    _THROTTLE.record_success()
+    log_event(Event.PASSWORD_CHANGED)
 
 
 def create_or_replace_recovery_key(
@@ -89,15 +111,23 @@ def create_or_replace_recovery_key(
     session._keys()
     if not isinstance(master_password, str) or not master_password.strip():
         raise ValueError("Master password is required.")
+    _check_throttle()
 
-    with database.transaction() as connection:
-        dek = _authenticate(connection, master_password, session)
-        header = vault_store.read_header(connection)
-        if header is None:
-            raise VaultNotFoundError("Vault has not been initialized.")
-        slot, raw_key = create_recovery_slot(dek, header["vault_id"])
-        vault_store.write_slot(connection, slot)
-        return format_recovery_key(raw_key)
+    try:
+        with database.transaction() as connection:
+            dek = _authenticate(connection, master_password, session)
+            header = vault_store.read_header(connection)
+            if header is None:
+                raise VaultNotFoundError("Vault has not been initialized.")
+            slot, raw_key = create_recovery_slot(dek, header["vault_id"])
+            vault_store.write_slot(connection, slot)
+    except InvalidMasterPasswordError:
+        _THROTTLE.record_failure()
+        log_event(Event.UNLOCK_FAIL)
+        raise
+    _THROTTLE.record_success()
+    log_event(Event.RECOVERY_KEY_CREATED)
+    return format_recovery_key(raw_key)
 
 
 def has_recovery_key() -> bool:
@@ -121,6 +151,7 @@ def reset_master_password_with_recovery(
     if not getattr(session, "_recovery_unlocked", False):
         raise PermissionError("A recovery-key session is required.")
     replacement = _require_new_password(new_password)
+    enforce_master_password(replacement)
     dek = session._get_key()
 
     with database.transaction() as connection:
@@ -134,7 +165,9 @@ def reset_master_password_with_recovery(
         )
         slot, raw_key = create_recovery_slot(dek, vault_id)
         vault_store.write_slot(connection, slot)
-        return format_recovery_key(raw_key)
+        recovery_text = format_recovery_key(raw_key)
+    log_event(Event.PASSWORD_CHANGED)
+    return recovery_text
 
 
 def upgrade_kdf_if_needed(

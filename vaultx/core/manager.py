@@ -7,8 +7,11 @@ import os
 from datetime import UTC, datetime
 from typing import Literal
 
+from vaultx.core.audit import Event, log_event
 from vaultx.core.credential import Credential
+from vaultx.core.password_policy import enforce_master_password
 from vaultx.core.session import VaultSession
+from vaultx.core.throttle import AttemptThrottle
 from vaultx.crypto import record_crypto
 from vaultx.crypto.constants import KEY_LENGTH, VAULT_ID_LENGTH
 from vaultx.crypto.integrity import compute_tag, row_digest, verify_tag
@@ -33,6 +36,7 @@ from vaultx.crypto.record_crypto import (
 from vaultx.crypto.recovery_key import format_recovery_key, parse_recovery_key
 from vaultx.errors import (
     InvalidMasterPasswordError,
+    ThrottledError,
     UnsupportedVaultVersionError,
     VaultIntegrityError,
     VaultNotFoundError,
@@ -74,10 +78,19 @@ MAX_HISTORY = 5
 
 _AUTH_FAILURE = "Incorrect master password or damaged vault."
 _VALIDATION_PASSWORD = os.urandom(16).hex()
+_THROTTLE = AttemptThrottle()
 
 
 def _utc_now() -> str:
     return datetime.now(UTC).isoformat()
+
+
+def _check_throttle() -> None:
+    try:
+        _THROTTLE.check()
+    except ThrottledError:
+        log_event(Event.THROTTLED)
+        raise
 
 
 def open_sealed(
@@ -135,6 +148,7 @@ def _verify_connection(connection, keys: SubKeys, vault_id: bytes) -> Header:
     if header is None:
         raise VaultNotFoundError("Vault has not been initialized.")
     if header["vault_id"] != vault_id:
+        log_event(Event.INTEGRITY_FAIL)
         raise VaultIntegrityError("Vault data failed its integrity check.")
     expected = compute_tag(
         keys.integrity,
@@ -143,6 +157,7 @@ def _verify_connection(connection, keys: SubKeys, vault_id: bytes) -> Header:
         _tag_rows(connection),
     )
     if not verify_tag(expected, header["integrity_tag"]):
+        log_event(Event.INTEGRITY_FAIL)
         raise VaultIntegrityError("Vault data failed its integrity check.")
     return header
 
@@ -166,6 +181,7 @@ def _open_meta(
     except VaultIntegrityError:
         raise
     except Exception:
+        log_event(Event.INTEGRITY_FAIL)
         raise VaultIntegrityError("Vault record failed authentication.") from None
 
 
@@ -188,6 +204,7 @@ def _open_secret(
     except VaultIntegrityError:
         raise
     except Exception:
+        log_event(Event.INTEGRITY_FAIL)
         raise VaultIntegrityError("Vault record failed authentication.") from None
 
 
@@ -273,6 +290,7 @@ def initialize_vault(
     password = _require_password(
         master_password, "Master password cannot be empty."
     )
+    enforce_master_password(password)
     database.initialize_database()
 
     with database.transaction() as connection:
@@ -327,20 +345,30 @@ def unlock_vault(master_password: str) -> VaultSession:
         master_password, "Master password cannot be empty."
     )
     database.initialize_database()
-    _migrate_if_needed(password)
+    _check_throttle()
+    dek = b""
+    vault_id = b""
+    try:
+        _migrate_if_needed(password)
 
-    with database.get_connection() as connection:
-        header = vault_store.read_header(connection)
-        if header is None:
-            raise VaultNotFoundError("Vault has not been initialized.")
-        vault_id = header["vault_id"]
-        password_slot = _find_slot(_load_slots(connection), SLOT_PASSWORD)
-        dek = unwrap_password_slot(password_slot, vault_id, password)
+        with database.get_connection() as connection:
+            header = vault_store.read_header(connection)
+            if header is None:
+                raise VaultNotFoundError("Vault has not been initialized.")
+            vault_id = header["vault_id"]
+            password_slot = _find_slot(_load_slots(connection), SLOT_PASSWORD)
+            dek = unwrap_password_slot(password_slot, vault_id, password)
 
-    subkeys = derive_subkeys(dek, vault_id)
-    with database.get_connection() as connection:
-        _verify_connection(connection, subkeys, vault_id)
+        subkeys = derive_subkeys(dek, vault_id)
+        with database.get_connection() as connection:
+            _verify_connection(connection, subkeys, vault_id)
+    except InvalidMasterPasswordError:
+        _THROTTLE.record_failure()
+        log_event(Event.UNLOCK_FAIL)
+        raise
 
+    _THROTTLE.record_success()
+    log_event(Event.UNLOCK_OK)
     session = VaultSession(dek, vault_id)
     from vaultx.core.password_management import upgrade_kdf_if_needed
 
@@ -352,24 +380,33 @@ def unlock_with_recovery_key(recovery_key: str) -> VaultSession:
     """Authenticate with a recovery key and return an unlocked session."""
     raw_key = parse_recovery_key(recovery_key)
     database.initialize_database()
+    _check_throttle()
+    dek = b""
+    vault_id = b""
+    try:
+        with database.get_connection() as connection:
+            format_name = database.detect_format(connection)
+            if format_name != "v2":
+                raise UnsupportedVaultVersionError(
+                    "Unlock with the master password to migrate this vault."
+                )
+            header = vault_store.read_header(connection)
+            if header is None:
+                raise VaultNotFoundError("Vault has not been initialized.")
+            vault_id = header["vault_id"]
+            recovery_slot = _find_slot(_load_slots(connection), SLOT_RECOVERY)
+            dek = unwrap_recovery_slot(recovery_slot, vault_id, raw_key)
 
-    with database.get_connection() as connection:
-        format_name = database.detect_format(connection)
-        if format_name != "v2":
-            raise UnsupportedVaultVersionError(
-                "Unlock with the master password to migrate this vault."
-            )
-        header = vault_store.read_header(connection)
-        if header is None:
-            raise VaultNotFoundError("Vault has not been initialized.")
-        vault_id = header["vault_id"]
-        recovery_slot = _find_slot(_load_slots(connection), SLOT_RECOVERY)
-        dek = unwrap_recovery_slot(recovery_slot, vault_id, raw_key)
+        subkeys = derive_subkeys(dek, vault_id)
+        with database.get_connection() as connection:
+            _verify_connection(connection, subkeys, vault_id)
+    except InvalidMasterPasswordError:
+        _THROTTLE.record_failure()
+        log_event(Event.UNLOCK_FAIL)
+        raise
 
-    subkeys = derive_subkeys(dek, vault_id)
-    with database.get_connection() as connection:
-        _verify_connection(connection, subkeys, vault_id)
-
+    _THROTTLE.record_success()
+    log_event(Event.RECOVERY_UNLOCK)
     session = VaultSession(dek, vault_id)
     session._recovery_unlocked = True
     return session
@@ -406,7 +443,9 @@ def store_credential(credential: Credential, session: VaultSession) -> int:
     def operation(connection, header):
         return _seal_new(connection, session._keys(), session.vault_id, candidate)
 
-    return int(_mutate(session, operation))
+    record_id = int(_mutate(session, operation))
+    log_event(Event.ADD, credential_id=record_id)
+    return record_id
 
 
 def save_credentials_bulk(
@@ -426,7 +465,10 @@ def save_credentials_bulk(
             for candidate in candidates
         ]
 
-    return list(_mutate(session, operation))
+    record_ids = list(_mutate(session, operation))
+    for record_id in record_ids:
+        log_event(Event.ADD, credential_id=record_id)
+    return record_ids
 
 
 def _coerce_credential_args(
@@ -561,9 +603,17 @@ def reveal_credential_secrets(
 ) -> dict:
     """Re-authenticate and return every secret field of one credential."""
     session._keys()
-    _reauthenticate(master_password, session)
+    _check_throttle()
+    try:
+        _reauthenticate(master_password, session)
+    except InvalidMasterPasswordError:
+        _THROTTLE.record_failure()
+        log_event(Event.UNLOCK_FAIL)
+        raise
+    _THROTTLE.record_success()
     row, keys = _require_secret_row(credential_id, session)
     secret = _open_secret(row, keys, session.vault_id)
+    log_event(Event.REVEAL, credential_id=row["id"])
     return {
         "password": secret.get("password", ""),
         "notes": secret.get("notes"),
@@ -720,6 +770,7 @@ def edit_credential(credential_id, updates, session: VaultSession) -> None:
         vault_store.update_row(connection, record_id, blobs)
 
     _mutate(session, operation)
+    log_event(Event.EDIT, credential_id=record_id)
 
 
 def remove_credential(credential_id, session: VaultSession) -> None:
@@ -732,3 +783,4 @@ def remove_credential(credential_id, session: VaultSession) -> None:
             raise KeyError("Credential not found.")
 
     _mutate(session, operation)
+    log_event(Event.DELETE, credential_id=record_id)

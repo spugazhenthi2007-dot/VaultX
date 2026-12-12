@@ -1,8 +1,11 @@
 """Tkinter desktop interface for the local VaultX password vault."""
 
+import time
 import tkinter as tk
 from tkinter import messagebox, simpledialog, ttk
 
+from vaultx.core.audit import configure_logging, tk_report_callback_exception
+from vaultx.core.autolock import should_autolock, workstation_is_locked
 from vaultx.core.clipboard import (
     ClipboardUnavailableError,
     clear_current_clipboard_if_unchanged,
@@ -20,6 +23,9 @@ from vaultx.core.manager import (
     vault_state,
 )
 from vaultx.core.search import search_credentials
+from vaultx.core.settings import load_settings
+from vaultx.errors import ThrottledError
+from vaultx.storage import database
 from vaultx.storage.database import initialize_database
 
 
@@ -29,10 +35,64 @@ class VaultXApp:
     def __init__(self, root: tk.Tk):
         self.root = root
         self.session = None
+        self.settings = load_settings()
+        self._status_text = tk.StringVar(value="")
+        self._reveal_windows: list[tuple[tk.Toplevel, ttk.Entry]] = []
+        self._last_motion = 0.0
         self._generated_password = ""  # nosec B105
         initialize_database()
+        configure_logging(database.DATABASE_PATH.parent)
+        self.root.report_callback_exception = tk_report_callback_exception
         self.root.protocol("WM_DELETE_WINDOW", self._close)
+        self.root.bind_all("<Key>", self._activity)
+        self.root.bind_all("<Button>", self._activity)
+        self.root.bind_all("<Motion>", self._activity)
+        self.root.bind("<Unmap>", self._minimized)
+        self._tick()
+        self.root.after(2000, self._check_workstation)
         self._show_start_screen()
+
+    def _activity(self, event=None):
+        if self.session is None or not self.session.is_active:
+            return
+        if event is not None and event.type == tk.EventType.Motion:
+            now = time.monotonic()
+            if now - self._last_motion < 1:
+                return
+            self._last_motion = now
+        self.session.touch()
+
+    def _minimized(self, _event=None):
+        if (
+            self.settings.lock_on_minimize
+            and self.session is not None
+            and self.session.is_active
+            and self.root.state() == "iconic"
+        ):
+            self._lock("Locked when minimized")
+
+    def _tick(self):
+        if self.session is not None and self.session.is_active:
+            limit = self.settings.auto_lock_minutes * 60
+            idle = self.session.idle_seconds()
+            if should_autolock(idle, limit):
+                self._lock("Locked after inactivity")
+                return
+            remaining = int(max(0, limit - idle))
+            self._status_text.set(
+                f"Locking in {remaining} s" if remaining <= 30 else ""
+            )
+        self.root.after(1000, self._tick)
+
+    def _check_workstation(self):
+        if (
+            self.session is not None
+            and self.session.is_active
+            and workstation_is_locked()
+        ):
+            self._lock("Locked when workstation was locked")
+            return
+        self.root.after(2000, self._check_workstation)
 
     def _clear(self):
         for child in self.root.winfo_children():
@@ -95,17 +155,27 @@ class VaultXApp:
                 )
         except Exception as exc:
             messagebox.showerror("VaultX", str(exc))
+        finally:
+            self.create_entry.delete(0, "end")
+            self.confirm_entry.delete(0, "end")
 
     def _unlock(self):
         password = self.master_entry.get()
         try:
             self.session = unlock_vault(password)
             self._show_dashboard()
+        except ThrottledError as exc:
+            messagebox.showerror(
+                "VaultX",
+                f"Too many attempts. Try again in {int(exc.retry_after)} seconds.",
+            )
         except Exception:
             messagebox.showerror(
                 "VaultX",
                 "Unable to unlock the vault. Check your master password or vault data.",
             )
+        finally:
+            self.master_entry.delete(0, "end")
 
     def _show_dashboard(self):
         self._clear()
@@ -116,6 +186,7 @@ class VaultXApp:
 
         body = ttk.Frame(self.root, padding=(18, 0, 18, 18))
         body.pack(fill="both", expand=True)
+        ttk.Label(body, textvariable=self._status_text).pack(anchor="w")
 
         generator = ttk.LabelFrame(body, text="Generate and save a password", padding=12)
         generator.pack(fill="x", pady=(0, 14))
@@ -302,6 +373,11 @@ class VaultXApp:
         try:
             secret = reveal_credential_password(credential_id, master_password, self.session)
             self._show_secret_window(secret)
+        except ThrottledError as exc:
+            messagebox.showerror(
+                "VaultX",
+                f"Too many attempts. Try again in {int(exc.retry_after)} seconds.",
+            )
         except Exception:
             messagebox.showerror(
                 "VaultX",
@@ -318,6 +394,11 @@ class VaultXApp:
         try:
             secret = reveal_credential_password(credential_id, master_password, self.session)
             self._copy(secret)
+        except ThrottledError as exc:
+            messagebox.showerror(
+                "VaultX",
+                f"Too many attempts. Try again in {int(exc.retry_after)} seconds.",
+            )
         except Exception:
             messagebox.showerror(
                 "VaultX",
@@ -336,15 +417,28 @@ class VaultXApp:
         entry = ttk.Entry(window, show="*", width=54)
         entry.pack(fill="x", padx=14)
         entry.insert(0, secret)
+        self._reveal_windows.append((window, entry))
         row = ttk.Frame(window)
         row.pack(fill="x", padx=14, pady=10)
         def toggle():
             entry.configure(show="" if entry.cget("show") else "*")
         ttk.Button(row, text="Show / hide", command=toggle).pack(side="left")
-        ttk.Button(row, text="Copy", command=lambda: self._copy(secret)).pack(side="left", padx=6)
-        ttk.Label(row, text="Closes automatically in 20 seconds.").pack(side="right")
-        window.after(20_000, window.destroy)
-        window.protocol("WM_DELETE_WINDOW", window.destroy)
+        ttk.Button(
+            row, text="Copy", command=lambda: self._copy(entry.get())
+        ).pack(side="left", padx=6)
+        ttk.Label(
+            row,
+            text=f"Closes automatically in {self.settings.clipboard_clear_seconds} seconds.",
+        ).pack(side="right")
+
+        def close():
+            entry.delete(0, "end")
+            if (window, entry) in self._reveal_windows:
+                self._reveal_windows.remove((window, entry))
+            window.destroy()
+
+        window.after(self.settings.clipboard_clear_seconds * 1000, close)
+        window.protocol("WM_DELETE_WINDOW", close)
 
     def _copy(self, secret):
         try:
@@ -369,12 +463,20 @@ class VaultXApp:
         self.search_entry.delete(0, "end")
         self._refresh_credentials()
 
-    def _lock(self):
+    def _lock(self, reason="Locked"):
         clear_current_clipboard_if_unchanged()
         self._generated_password = ""  # nosec B105
+        for window, entry in list(self._reveal_windows):
+            try:
+                entry.delete(0, "end")
+                window.destroy()
+            except tk.TclError:
+                pass
+        self._reveal_windows.clear()
         if self.session and self.session.is_active:
             self.session.lock()
         self.session = None
+        self._status_text.set(reason)
         self._show_start_screen()
 
     def _close(self):

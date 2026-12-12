@@ -7,14 +7,17 @@ Tests patch ``DATABASE_PATH`` to use isolated temporary databases.
 from __future__ import annotations
 
 import os
+import re
 import shutil
 import sqlite3
+import subprocess  # nosec B404 - required for fixed-argv ACL command
 import sys
 from collections.abc import Iterator
 from contextlib import contextmanager, suppress
 from pathlib import Path
 from typing import Literal
 
+from vaultx.core.audit import Event, log_event
 from vaultx.crypto.constants import SQLITE_APPLICATION_ID, SQLITE_USER_VERSION
 from vaultx.errors import UnsupportedVaultVersionError
 from vaultx.storage.schema import V1_TABLES, V2_SCHEMA_STATEMENTS, V2_TABLES
@@ -81,8 +84,51 @@ def _prepare_path() -> Path:
     return database_path
 
 
+_WINDOWS_USER_RE = re.compile(r"^[\w .@-]{1,64}$")
+_acl_tightened: set[Path] = set()
+
+
+def _tighten_windows_acl(database_path: Path) -> None:
+    """Best-effort removal of inherited Windows ACLs for the vault file."""
+    if os.name != "nt":
+        return
+    try:
+        resolved = database_path.resolve()
+    except OSError:
+        return
+    if resolved in _acl_tightened or not resolved.exists():
+        return
+    username = os.environ.get("USERNAME", "")
+    if not _WINDOWS_USER_RE.fullmatch(username):
+        log_event(Event.LOCK)
+        return
+    command = [
+        "icacls",
+        str(resolved),
+        "/inheritance:r",
+        "/grant:r",
+        f"{username}:(F)",
+    ]
+    try:
+        result = subprocess.run(  # nosec B603 B607  # noqa: S603 - fixed argv
+            command,
+            check=False,
+            capture_output=True,
+        )
+    except OSError:
+        log_event(Event.LOCK)
+        return
+    if result.returncode != 0:
+        log_event(Event.LOCK)
+        return
+    _acl_tightened.add(resolved)
+
+
 def _restrict_file(database_path: Path) -> None:
-    if os.name != "nt" and database_path.exists():
+    if os.name == "nt":
+        _tighten_windows_acl(database_path)
+        return
+    if database_path.exists():
         with suppress(OSError):
             database_path.chmod(0o600)
 

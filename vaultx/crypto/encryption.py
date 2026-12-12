@@ -1,11 +1,23 @@
 """AES-256-GCM encryption for new VaultX credential payloads."""
 
 import os
+from typing import cast
 
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
 KEY_LENGTH = 32
 NONCE_LENGTH = 12
+
+KeyMaterial = bytes | bytearray | memoryview
+
+
+def _validated_key(key: KeyMaterial) -> bytes:
+    """Validate a key without copying mutable key buffers."""
+    if not isinstance(key, (bytes, bytearray, memoryview)):
+        raise ValueError("Encryption key must be exactly 32 bytes.")
+    if memoryview(key).nbytes != KEY_LENGTH:
+        raise ValueError("Encryption key must be exactly 32 bytes.")
+    return cast(bytes, key)
 
 
 def credential_aad(credential_id: int) -> bytes:
@@ -17,28 +29,30 @@ def credential_aad(credential_id: int) -> bytes:
     return b"VaultX:credential:v1:" + str(credential_id).encode("ascii")
 
 
-def encrypt_data(data: bytes, key: bytes, aad: bytes | None = None) -> dict:
+def encrypt_data(
+    data: bytes,
+    key: KeyMaterial,
+    aad: bytes | None = None,
+) -> dict:
     """Encrypt bytes with a 256-bit key and a fresh 96-bit nonce."""
     if not isinstance(data, bytes):
         raise TypeError("Data must be bytes.")
-    if not isinstance(key, bytes) or len(key) != KEY_LENGTH:
-        raise ValueError("Encryption key must be exactly 32 bytes.")
+    validated = _validated_key(key)
     if aad is not None and not isinstance(aad, bytes):
         raise TypeError("AAD must be bytes or None.")
 
     nonce = os.urandom(NONCE_LENGTH)
-    ciphertext = AESGCM(key).encrypt(nonce, data, aad)
+    ciphertext = AESGCM(validated).encrypt(nonce, data, aad)
     return {"nonce": nonce, "ciphertext": ciphertext}
 
 
 def decrypt_data(
     encrypted_data: dict,
-    key: bytes,
+    key: KeyMaterial,
     aad: bytes | None = None,
 ) -> bytes:
     """Authenticate and decrypt an AES-256-GCM payload."""
-    if not isinstance(key, bytes) or len(key) != KEY_LENGTH:
-        raise ValueError("Encryption key must be exactly 32 bytes.")
+    validated = _validated_key(key)
     if not isinstance(encrypted_data, dict):
         raise TypeError("Encrypted data must be a dictionary.")
 
@@ -55,4 +69,4 @@ def decrypt_data(
     if aad is not None and not isinstance(aad, bytes):
         raise TypeError("AAD must be bytes or None.")
 
-    return AESGCM(key).decrypt(nonce, ciphertext, aad)
+    return AESGCM(validated).decrypt(nonce, ciphertext, aad)
