@@ -17,13 +17,10 @@ from vaultx.core.manager import (
     reveal_credential_password,
     save_credential,
     unlock_vault,
+    vault_state,
 )
 from vaultx.core.search import search_credentials
-from vaultx.storage.database import (
-    get_master_verifier,
-    get_protected_dek,
-    initialize_database,
-)
+from vaultx.storage.database import initialize_database
 
 
 class VaultXApp:
@@ -43,7 +40,7 @@ class VaultXApp:
 
     def _show_start_screen(self):
         self._clear()
-        existing_vault = get_protected_dek() is not None or get_master_verifier() is not None
+        existing_vault = vault_state() != "none"
         frame = ttk.Frame(self.root, padding=28)
         frame.pack(fill="both", expand=True)
         ttk.Label(frame, text="VaultX", font=("Segoe UI", 24, "bold")).pack(anchor="w")
@@ -87,9 +84,15 @@ class VaultXApp:
             messagebox.showerror("VaultX", "The passwords do not match.")
             return
         try:
-            initialize_vault(password)
+            recovery_key = initialize_vault(password)
             self.session = unlock_vault(password)
             self._show_dashboard()
+            if recovery_key:
+                messagebox.showinfo(
+                    "VaultX recovery key",
+                    "Store this recovery key somewhere safe. It is shown once:\n\n"
+                    f"{recovery_key}",
+                )
         except Exception as exc:
             messagebox.showerror("VaultX", str(exc))
 
@@ -357,8 +360,8 @@ class VaultXApp:
         if not messagebox.askyesno("Delete password", "Permanently delete this saved credential?"):
             return
         try:
-            if remove_credential(credential_id, self.session):
-                self._refresh_credentials()
+            remove_credential(credential_id, self.session)
+            self._refresh_credentials()
         except Exception as exc:
             messagebox.showerror("VaultX", str(exc))
 

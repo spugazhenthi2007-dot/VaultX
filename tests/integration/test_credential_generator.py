@@ -10,7 +10,7 @@ from vaultx.core.manager import (
     save_credential,
     unlock_vault,
 )
-from vaultx.storage import database
+from vaultx.storage import database, vault_store
 
 
 class TestCredentialGeneratorIntegration(VaultTestCase):
@@ -21,8 +21,13 @@ class TestCredentialGeneratorIntegration(VaultTestCase):
         self.session = unlock_vault("TestPassword123!")
 
     def tearDown(self):
-        self.session.lock()
+        if self.session._active:
+            self.session.lock()
         super().tearDown()
+
+    def _rows(self):
+        with database.get_connection() as connection:
+            return vault_store.list_rows(connection)
 
     def test_generated_password_is_saved_encrypted(self):
         credential = Credential.with_generated_password(
@@ -44,13 +49,10 @@ class TestCredentialGeneratorIntegration(VaultTestCase):
             credential.password,
         )
 
-        record = database.get_all_credentials()[0]
-
-        self.assertEqual(record[1], b"")
-        self.assertNotIn(
-            credential.password.encode("utf-8"),
-            record[3],
+        stored_data = b"".join(
+            row["meta_ct"] + row["secret_ct"] for row in self._rows()
         )
+        self.assertNotIn(credential.password.encode("utf-8"), stored_data)
 
     def test_regenerated_password_updates_saved_credential(self):
         credential = Credential(
@@ -65,15 +67,21 @@ class TestCredentialGeneratorIntegration(VaultTestCase):
         )
 
         original = get_credential(credential_id, self.session)
-
-        updated_data = dict(original["data"])
-        updated_data["password"] = reveal_credential_password(
+        revealed = reveal_credential_password(
             credential_id, "TestPassword123!", self.session
         )
-        updated = Credential.from_dict(updated_data)
+
+        updated = Credential(
+            service=original["data"]["service"],
+            username=original["data"]["username"],
+            password=revealed,
+            category=original["data"]["category"],
+            tags=original["data"]["tags"],
+            favorite=original["data"]["favorite"],
+        )
         new_password = updated.regenerate_password(length=28)
 
-        self.assertTrue(
+        self.assertIsNone(
             edit_credential(
                 credential_id,
                 updated,

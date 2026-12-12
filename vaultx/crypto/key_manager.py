@@ -18,7 +18,7 @@ def create_protected_dek(master_password: str) -> dict:
     salt = os.urandom(SALT_LENGTH)
     nonce = os.urandom(NONCE_LENGTH)
 
-    kek = derive_kek(master_password, salt)
+    kek = derive_kek(master_password, salt, normalize=False)
     wrapped_dek = AESGCM(kek).encrypt(nonce, dek, DEK_AAD)
 
     return {
@@ -48,7 +48,7 @@ def unlock_dek(master_password: str, protected_dek: dict) -> bytes:
         if not isinstance(wrapped_dek, bytes):
             raise ValueError("Invalid protected key.")
 
-        kek = derive_kek(master_password, salt)
+        kek = derive_kek(master_password, salt, normalize=False)
         dek = AESGCM(kek).decrypt(nonce, wrapped_dek, DEK_AAD)
 
         if len(dek) != KEY_LENGTH:
@@ -73,7 +73,7 @@ def rewrap_dek(dek: bytes, new_master_password: str) -> dict:
     salt = os.urandom(SALT_LENGTH)
     nonce = os.urandom(NONCE_LENGTH)
 
-    kek = derive_kek(new_master_password, salt)
+    kek = derive_kek(new_master_password, salt, normalize=False)
 
     wrapped_dek = AESGCM(kek).encrypt(
         nonce,

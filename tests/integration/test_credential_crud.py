@@ -11,6 +11,7 @@ from vaultx.core.manager import (
     save_credential,
     unlock_vault,
 )
+from vaultx.errors import VaultLockedError
 
 
 class TestCredentialCRUD(VaultTestCase):
@@ -21,7 +22,8 @@ class TestCredentialCRUD(VaultTestCase):
         self.session = unlock_vault("TestPassword123!")
 
     def tearDown(self):
-        self.session.lock()
+        if self.session._active:
+            self.session.lock()
         super().tearDown()
 
     def test_add_and_view(self):
@@ -54,7 +56,7 @@ class TestCredentialCRUD(VaultTestCase):
             self.session,
         )
 
-        self.assertTrue(result)
+        self.assertIsNone(result)
 
         credential = get_credential(credential_id, self.session)
 
@@ -88,19 +90,15 @@ class TestCredentialCRUD(VaultTestCase):
         )
 
     def test_edit_nonexistent_credential(self):
-        result = edit_credential(
-            9999, {"password": "new"}, self.session
-        )
-        self.assertFalse(result)
+        with self.assertRaises(KeyError):
+            edit_credential(9999, {"password": "new"}, self.session)
 
     def test_delete_credential(self):
         credential_id = save_credential(
             "GitHub", "pugazh", "secret", self.session
         )
 
-        self.assertTrue(
-            remove_credential(credential_id, self.session)
-        )
+        self.assertIsNone(remove_credential(credential_id, self.session))
         self.assertIsNone(
             get_credential(credential_id, self.session)
         )
@@ -112,10 +110,10 @@ class TestCredentialCRUD(VaultTestCase):
 
         self.session.lock()
 
-        with self.assertRaises(PermissionError):
+        with self.assertRaises(VaultLockedError):
             load_credentials(self.session)
 
-        with self.assertRaises(PermissionError):
+        with self.assertRaises(VaultLockedError):
             edit_credential(
                 credential_id, {"password": "new"}, self.session
             )

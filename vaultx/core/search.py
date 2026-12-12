@@ -5,7 +5,6 @@ SEARCHABLE_FIELDS = (
     "username",
     "url",
     "category",
-    "notes",
 )
 
 
@@ -20,11 +19,15 @@ def search_credentials(
     category=None,
     tags=None,
     favorite=None,
+    has_notes=None,
+    favorites_only=False,
 ):
     """
-    Search decrypted credentials in memory.
+    Search decrypted credential metadata in memory.
 
-    Search is case-insensitive and supports partial matches.
+    Search is case-insensitive and supports partial matches over the
+    service, username, URL, category and tag fields. Notes live in the
+    encrypted secret tier and are never searchable.
     Multiple filters are combined using AND logic.
     All requested tags must match.
     Passwords are never included in search.
@@ -44,6 +47,12 @@ def search_credentials(
 
     if favorite is not None and type(favorite) is not bool:
         raise TypeError("Favorite must be a boolean or None.")
+
+    if has_notes is not None and type(has_notes) is not bool:
+        raise TypeError("has_notes must be a boolean or None.")
+
+    if type(favorites_only) is not bool:
+        raise TypeError("favorites_only must be a boolean.")
 
     if tags is None:
         requested_tags = set()
@@ -105,7 +114,9 @@ def search_credentials(
             if not isinstance(tag, str):
                 raise ValueError("Invalid credential tag.")
 
-            normalized_credential_tags.add(_normalize(tag))
+            normalized_tag = _normalize(tag)
+            normalized_credential_tags.add(normalized_tag)
+            searchable_values.append(normalized_tag)
 
         credential_category = data.get("category")
 
@@ -119,6 +130,11 @@ def search_credentials(
 
         if type(credential_favorite) is not bool:
             raise ValueError("Invalid favorite value.")
+
+        credential_has_notes = data.get("has_notes", False)
+
+        if type(credential_has_notes) is not bool:
+            raise ValueError("Invalid has_notes value.")
 
         searchable_text = " ".join(searchable_values)
 
@@ -140,6 +156,15 @@ def search_credentials(
             favorite is not None
             and credential_favorite != favorite
         ):
+            continue
+
+        if (
+            has_notes is not None
+            and credential_has_notes != has_notes
+        ):
+            continue
+
+        if favorites_only and not credential_favorite:
             continue
 
         results.append(record)

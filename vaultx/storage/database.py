@@ -1,16 +1,33 @@
 """SQLite persistence for VaultX.
 
 The database is stored in the user's application-data directory by default.
-Tests can patch DATABASE_PATH to use isolated temporary databases.
+Tests patch ``DATABASE_PATH`` to use isolated temporary databases.
 """
+
+from __future__ import annotations
 
 import os
 import shutil
 import sqlite3
 import sys
-from collections.abc import Callable, Iterator
+from collections.abc import Iterator
 from contextlib import contextmanager, suppress
 from pathlib import Path
+from typing import Literal
+
+from vaultx.crypto.constants import SQLITE_APPLICATION_ID, SQLITE_USER_VERSION
+from vaultx.errors import UnsupportedVaultVersionError
+from vaultx.storage.schema import V1_TABLES, V2_SCHEMA_STATEMENTS, V2_TABLES
+
+FormatName = Literal["empty", "v1", "v2"]
+
+_CONNECTION_PRAGMAS = (
+    "PRAGMA secure_delete=ON",
+    "PRAGMA foreign_keys=ON",
+    "PRAGMA trusted_schema=OFF",
+    "PRAGMA synchronous=FULL",
+    "PRAGMA busy_timeout=10000",
+)
 
 
 def _default_database_path() -> Path:
@@ -46,19 +63,36 @@ def _migrate_database_location_if_needed(database_path: Path) -> None:
             database_path.chmod(0o600)
 
 
-@contextmanager
-def get_connection() -> Iterator[sqlite3.Connection]:
+def open_connection(path: Path) -> sqlite3.Connection:
+    """Open a connection with the VaultX per-connection pragmas applied."""
+    connection = sqlite3.connect(path, timeout=10)
+    for pragma in _CONNECTION_PRAGMAS:
+        connection.execute(pragma)
+    return connection
+
+
+def _prepare_path() -> Path:
     database_path = Path(DATABASE_PATH)
     _migrate_database_location_if_needed(database_path)
     database_path.parent.mkdir(parents=True, exist_ok=True)
     if os.name != "nt":
         with suppress(OSError):
             database_path.parent.chmod(0o700)
+    return database_path
 
-    connection = sqlite3.connect(database_path, timeout=10)
+
+def _restrict_file(database_path: Path) -> None:
+    if os.name != "nt" and database_path.exists():
+        with suppress(OSError):
+            database_path.chmod(0o600)
+
+
+@contextmanager
+def get_connection() -> Iterator[sqlite3.Connection]:
+    """Yield a connection, committing on success and rolling back on error."""
+    database_path = _prepare_path()
+    connection = open_connection(database_path)
     try:
-        connection.execute("PRAGMA busy_timeout = 10000")
-        connection.execute("PRAGMA foreign_keys = ON")
         yield connection
         connection.commit()
     except Exception:
@@ -66,150 +100,122 @@ def get_connection() -> Iterator[sqlite3.Connection]:
         raise
     finally:
         connection.close()
-        if os.name != "nt" and database_path.exists():
-            with suppress(OSError):
-                database_path.chmod(0o600)
+        _restrict_file(database_path)
+
+
+@contextmanager
+def transaction() -> Iterator[sqlite3.Connection]:
+    """Yield a connection inside an immediate write transaction."""
+    database_path = _prepare_path()
+    connection = open_connection(database_path)
+    try:
+        connection.execute("BEGIN IMMEDIATE")
+        yield connection
+        connection.commit()
+    except Exception:
+        connection.rollback()
+        raise
+    finally:
+        connection.close()
+        _restrict_file(database_path)
+
+
+def _table_exists(connection: sqlite3.Connection, name: str) -> bool:
+    row = connection.execute(
+        "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?",
+        (name,),
+    ).fetchone()
+    return row is not None
+
+
+def _table_has_rows(connection: sqlite3.Connection, name: str) -> bool:
+    cursor = connection.cursor()
+    try:
+        return cursor.execute(
+            f"SELECT 1 FROM {name} LIMIT 1"  # nosec B608  # noqa: S608
+        ).fetchone() is not None
+    except sqlite3.Error:
+        return False
+
+
+def detect_format(connection: sqlite3.Connection) -> FormatName:
+    """Classify the database as empty, v1 or v2."""
+    if _table_exists(connection, "vault_meta"):
+        return "v2"
+    for table in V1_TABLES:
+        if _table_exists(connection, table) and _table_has_rows(connection, table):
+            return "v1"
+    return "empty"
 
 
 def initialize_database() -> None:
-    with get_connection() as connection:
-        connection.execute("""
-            CREATE TABLE IF NOT EXISTS credentials (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                salt BLOB NOT NULL,
-                nonce BLOB NOT NULL,
-                ciphertext BLOB NOT NULL,
-                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
-            )
-        """)
-        connection.execute("""
-            CREATE TABLE IF NOT EXISTS vault_auth (
-                id INTEGER PRIMARY KEY CHECK (id = 1),
-                password_hash TEXT NOT NULL
-            )
-        """)
-        connection.execute("""
-            CREATE TABLE IF NOT EXISTS vault_key (
-                id INTEGER PRIMARY KEY CHECK (id = 1),
-                version INTEGER NOT NULL,
-                salt BLOB NOT NULL,
-                nonce BLOB NOT NULL,
-                wrapped_dek BLOB NOT NULL
-            )
-        """)
-
-        # Additive migration: version 0 records were not bound to their row ID.
-        columns = {
-            row[1] for row in connection.execute(
-                "PRAGMA table_info(credentials)"
-            ).fetchall()
-        }
-        if "aad_version" not in columns:
-            connection.execute(
-                "ALTER TABLE credentials ADD COLUMN aad_version INTEGER NOT NULL DEFAULT 0"
-            )
+    """Ensure the database file and its directory exist with tight permissions."""
+    database_path = _prepare_path()
+    connection = open_connection(database_path)
+    connection.close()
+    _restrict_file(database_path)
 
 
-def save_protected_dek(protected_dek: dict) -> bool:
-    with get_connection() as connection:
-        cursor = connection.execute("""
-            INSERT OR IGNORE INTO vault_key
-                (id, version, salt, nonce, wrapped_dek)
-            VALUES (1, ?, ?, ?, ?)
-        """, (
-            protected_dek["version"],
-            protected_dek["salt"],
-            protected_dek["nonce"],
-            protected_dek["wrapped_dek"],
-        ))
-        return cursor.rowcount == 1
+def _drop_if_empty(connection: sqlite3.Connection, name: str) -> None:
+    if _table_exists(connection, name) and not _table_has_rows(connection, name):
+        statement = f"DROP TABLE {name}"  # nosec B608  # noqa: S608
+        connection.execute(statement)
 
 
-def get_protected_dek() -> dict | None:
-    with get_connection() as connection:
-        row = connection.execute("""
-            SELECT version, salt, nonce, wrapped_dek
-            FROM vault_key WHERE id = 1
-        """).fetchone()
-    if row is None:
-        return None
-    return {
-        "version": row[0],
-        "salt": row[1],
-        "nonce": row[2],
-        "wrapped_dek": row[3],
-    }
+def create_v2_schema(connection: sqlite3.Connection) -> None:
+    """Create the v2 tables and identify the database as a VaultX vault."""
+    for table in V1_TABLES:
+        _drop_if_empty(connection, table)
+    for statement in V2_SCHEMA_STATEMENTS:
+        connection.execute(statement)
+    connection.execute(
+        f"PRAGMA application_id = {SQLITE_APPLICATION_ID}"  # noqa: S608
+    )
+    connection.execute(
+        f"PRAGMA user_version = {SQLITE_USER_VERSION}"  # noqa: S608
+    )
 
 
-def save_master_verifier(password_hash: str) -> bool:
-    with get_connection() as connection:
-        cursor = connection.execute("""
-            INSERT OR IGNORE INTO vault_auth (id, password_hash)
-            VALUES (1, ?)
-        """, (password_hash,))
-        return cursor.rowcount == 1
+def check_database_file(path: Path) -> None:
+    """Verify that ``path`` is an intact VaultX v2 database."""
+    uri = Path(path).resolve().as_uri() + "?mode=ro"
+    try:
+        connection = sqlite3.connect(uri, uri=True)
+    except sqlite3.Error:
+        raise UnsupportedVaultVersionError("Unsupported vault format.") from None
+    try:
+        application_id = connection.execute("PRAGMA application_id").fetchone()
+        user_version = connection.execute("PRAGMA user_version").fetchone()
+        if (
+            application_id is None
+            or int(application_id[0]) != SQLITE_APPLICATION_ID
+            or user_version is None
+            or int(user_version[0]) != SQLITE_USER_VERSION
+        ):
+            raise UnsupportedVaultVersionError("Unsupported vault format.")
+        for table in V2_TABLES:
+            if not _table_exists(connection, table):
+                raise UnsupportedVaultVersionError("Unsupported vault format.")
+        result = connection.execute("PRAGMA integrity_check").fetchone()
+        if result is None or result[0] != "ok":
+            raise UnsupportedVaultVersionError("Vault database is damaged.")
+    except sqlite3.Error:
+        raise UnsupportedVaultVersionError("Unsupported vault format.") from None
+    finally:
+        connection.close()
 
 
-def get_master_verifier() -> dict | None:
-    with get_connection() as connection:
-        row = connection.execute(
-            "SELECT password_hash FROM vault_auth WHERE id = 1"
-        ).fetchone()
-    return {"password_hash": row[0]} if row else None
-
-
-def add_credential(encrypted_data: dict) -> int:
-    """Legacy/raw repository insertion retained for migration tests."""
-    with get_connection() as connection:
-        cursor = connection.execute("""
-            INSERT INTO credentials (salt, nonce, ciphertext)
-            VALUES (?, ?, ?)
-        """, (
-            encrypted_data["salt"],
-            encrypted_data["nonce"],
-            encrypted_data["ciphertext"],
-        ))
-        if cursor.lastrowid is None:  # pragma: no cover - SQLite assigns ids
-            raise RuntimeError("SQLite did not return a row id for the new credential.")
-        return cursor.lastrowid
-
-
-def get_all_credentials() -> list[tuple]:
-    with get_connection() as connection:
-        return connection.execute("""
-            SELECT id, salt, nonce, ciphertext, created_at, aad_version
-            FROM credentials ORDER BY id
-        """).fetchall()
-
-
-def delete_credential(credential_id: int) -> bool:
-    with get_connection() as connection:
-        cursor = connection.execute(
-            "DELETE FROM credentials WHERE id = ?", (credential_id,)
-        )
-        return cursor.rowcount > 0
-
-
-def migrate_legacy_credentials(transform: Callable[[tuple], dict]) -> int:
-    """Atomically migrate legacy and unbound DEK records to AAD v1."""
-    migrated_count = 0
-    with get_connection() as connection:
-        records = connection.execute("""
-            SELECT id, salt, nonce, ciphertext, created_at, aad_version
-            FROM credentials ORDER BY id
-        """).fetchall()
-
-        for record in records:
-            credential_id, salt, nonce, ciphertext, created_at, aad_version = record
-            if aad_version == 1:
-                continue
-            encrypted = transform(record)
-            connection.execute("""
-                UPDATE credentials
-                SET salt = ?, nonce = ?, ciphertext = ?, aad_version = 1
-                WHERE id = ?
-            """, (
-                b"", encrypted["nonce"], encrypted["ciphertext"], credential_id
-            ))
-            migrated_count += 1
-    return migrated_count
+def backup_database(dest: Path) -> Path:
+    """Copy the live database into ``dest`` using SQLite's backup API."""
+    destination = Path(dest)
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    source = sqlite3.connect(Path(DATABASE_PATH), timeout=10)
+    try:
+        target = sqlite3.connect(destination, timeout=10)
+        try:
+            source.backup(target)
+        finally:
+            target.close()
+    finally:
+        source.close()
+    return destination

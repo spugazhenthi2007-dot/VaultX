@@ -129,6 +129,42 @@ class TestCredentialOrganization(unittest.TestCase):
                 descending="yes",
             )
 
+    def test_sort_by_updated_at(self):
+        for record, updated in zip(
+            self.credentials,
+            ("2026-12-05", "2026-12-06", "2026-12-04"),
+            strict=True,
+        ):
+            record["data"]["updated_at"] = updated
+        results = organize_credentials(
+            self.credentials, sort_by="updated_at", descending=True
+        )
+        self.assertEqual([item["id"] for item in results], [2, 1, 3])
+
+    def test_sort_by_favorite(self):
+        results = organize_credentials(
+            self.credentials, sort_by="favorite", descending=True
+        )
+        self.assertEqual(results[0]["id"], 1)
+
+    def test_has_notes_and_favorites_only_filters(self):
+        for record, has_notes in zip(
+            self.credentials, (True, False, True), strict=True
+        ):
+            record["data"]["has_notes"] = has_notes
+        self.assertEqual(
+            [item["id"] for item in organize_credentials(
+                self.credentials, has_notes=False
+            )],
+            [2],
+        )
+        self.assertEqual(
+            [item["id"] for item in organize_credentials(
+                self.credentials, favorites_only=True
+            )],
+            [1],
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

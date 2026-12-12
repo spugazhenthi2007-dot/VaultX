@@ -57,7 +57,9 @@ python -m unittest discover -s tests -t . -v
 
 On Windows, the database is stored under `%LOCALAPPDATA%\VaultX\vaultx.db`. On Linux/macOS it uses `$XDG_DATA_HOME/vaultx/vaultx.db` or `~/.local/share/vaultx/vaultx.db`.
 
-The database stores credential payloads encrypted with AES-256-GCM. Argon2id derives a key-encryption key from the master password; that key protects a random data-encryption key. New credential ciphertext is bound to its SQLite record ID with AES-GCM additional authenticated data.
+The vault uses format v2. Argon2id derives a key-encryption key from the master password and wraps a random data-encryption key in a password slot; an optional recovery key wraps the same data-encryption key in a second slot. Credential metadata and secrets are stored in separately encrypted AES-256-GCM blobs, and a whole-vault HMAC tag detects deleted, reordered, or modified records.
+
+Search covers service, username, URL, category and tags. Notes are part of the encrypted secret tier and are never searched or shown in credential lists.
 
 ## Important security notes
 

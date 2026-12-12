@@ -12,11 +12,10 @@ class TestCredentialSearch(unittest.TestCase):
                 "data": {
                     "service": "GitHub",
                     "username": "pugazh",
-                    "password": "secret123",
                     "url": "https://github.com",
                     "category": "Development",
                     "tags": ["Coding", "Important"],
-                    "notes": "Personal repository",
+                    "has_notes": True,
                     "favorite": True,
                 },
             },
@@ -25,11 +24,10 @@ class TestCredentialSearch(unittest.TestCase):
                 "data": {
                     "service": "Google",
                     "username": "pugazh@example.com",
-                    "password": "secret456",
                     "url": "https://google.com",
                     "category": "Personal",
                     "tags": ["Email"],
-                    "notes": "Main account",
+                    "has_notes": True,
                     "favorite": False,
                 },
             },
@@ -38,11 +36,10 @@ class TestCredentialSearch(unittest.TestCase):
                 "data": {
                     "service": "GitLab",
                     "username": "developer",
-                    "password": "secret789",
                     "url": "https://gitlab.com",
                     "category": "Development",
                     "tags": ["Coding"],
-                    "notes": "Work repository",
+                    "has_notes": False,
                     "favorite": False,
                 },
             },
@@ -61,12 +58,19 @@ class TestCredentialSearch(unittest.TestCase):
         )
         self.assertEqual(len(results), 2)
 
-    def test_multiword_search(self):
-        results = search_credentials(
-            self.credentials, "personal repository"
-        )
-        self.assertEqual(len(results), 1)
-        self.assertEqual(results[0]["id"], 1)
+    def test_search_by_each_meta_field(self):
+        for query in ("pugazh@example.com", "google.com", "personal", "email"):
+            with self.subTest(query=query):
+                results = search_credentials(self.credentials, query)
+                self.assertEqual([item["id"] for item in results], [2])
+
+    def test_search_by_tag(self):
+        results = search_credentials(self.credentials, "important")
+        self.assertEqual([item["id"] for item in results], [1])
+
+    def test_notes_text_is_not_searchable(self):
+        results = search_credentials(self.credentials, "repository")
+        self.assertEqual(results, [])
 
     def test_search_does_not_match_password(self):
         results = search_credentials(
@@ -94,6 +98,28 @@ class TestCredentialSearch(unittest.TestCase):
         self.assertEqual(len(results), 1)
         self.assertEqual(results[0]["id"], 1)
 
+    def test_has_notes_filter(self):
+        self.assertEqual(
+            [item["id"] for item in search_credentials(
+                self.credentials, has_notes=True
+            )],
+            [1, 2],
+        )
+        self.assertEqual(
+            [item["id"] for item in search_credentials(
+                self.credentials, has_notes=False
+            )],
+            [3],
+        )
+
+    def test_favorites_only_filter(self):
+        self.assertEqual(
+            [item["id"] for item in search_credentials(
+                self.credentials, favorites_only=True
+            )],
+            [1],
+        )
+
     def test_combined_filters(self):
         results = search_credentials(
             self.credentials,
@@ -101,6 +127,7 @@ class TestCredentialSearch(unittest.TestCase):
             category="Development",
             tags=["Coding"],
             favorite=False,
+            favorites_only=False,
         )
         self.assertEqual(len(results), 1)
         self.assertEqual(results[0]["id"], 3)
@@ -114,6 +141,14 @@ class TestCredentialSearch(unittest.TestCase):
             search_credentials(
                 self.credentials, favorite="yes"
             )
+
+    def test_invalid_notes_filter(self):
+        with self.assertRaises(TypeError):
+            search_credentials(self.credentials, has_notes="yes")
+
+    def test_invalid_favorites_only_filter(self):
+        with self.assertRaises(TypeError):
+            search_credentials(self.credentials, favorites_only="yes")
 
 
 if __name__ == "__main__":

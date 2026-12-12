@@ -7,6 +7,8 @@ VALID_SORT_FIELDS = {
     "username",
     "category",
     "created_at",
+    "updated_at",
+    "favorite",
     "id",
 }
 
@@ -70,16 +72,18 @@ def organize_credentials(
     category=None,
     tags=None,
     favorite=None,
+    has_notes=None,
+    favorites_only=False,
     query=None,
     sort_by="service",
     descending=False,
     favorites_first=False,
 ):
     """
-    Filter and sort decrypted credential records.
+    Filter and sort decrypted credential metadata records.
 
-    Supported sort fields: service, username, category,
-    created_at and id.
+    Supported sort fields: service, username, category, created_at,
+    updated_at, favorite and id.
     """
 
     if sort_by not in VALID_SORT_FIELDS:
@@ -97,6 +101,8 @@ def organize_credentials(
         category=category,
         tags=tags,
         favorite=favorite,
+        has_notes=has_notes,
+        favorites_only=favorites_only,
     )
 
     def sort_key(record):
@@ -110,9 +116,22 @@ def organize_credentials(
 
             return value
 
-        value = (
-            record.get("created_at") if sort_by == "created_at" else data.get(sort_by)
-        )
+        if sort_by == "favorite":
+            value = data.get("favorite", False)
+
+            if type(value) is not bool:
+                raise ValueError("Invalid favorite value.")
+
+            return value
+
+        if sort_by in ("created_at", "updated_at"):
+            value = (
+                record.get("created_at")
+                if sort_by == "created_at"
+                else data.get("updated_at")
+            )
+        else:
+            value = data.get(sort_by)
 
         if value is None:
             return ""

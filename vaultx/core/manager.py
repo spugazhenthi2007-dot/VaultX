@@ -1,147 +1,464 @@
-"""Application services for the encrypted credential vault."""
+"""Application services for the encrypted credential vault (format v2)."""
+
+from __future__ import annotations
 
 import hmac
-import json
-from dataclasses import asdict, is_dataclass
+import os
+from datetime import UTC, datetime
+from typing import Literal
 
-from vaultx.core.authentication import (
-    create_vault_key,
-    unlock_vault_key,
-    verify_master_password,
-)
 from vaultx.core.credential import Credential
-from vaultx.crypto.encryption import (
-    credential_aad,
-    decrypt_data,
-    encrypt_data,
+from vaultx.core.session import VaultSession
+from vaultx.crypto import record_crypto
+from vaultx.crypto.constants import KEY_LENGTH, VAULT_ID_LENGTH
+from vaultx.crypto.integrity import compute_tag, row_digest, verify_tag
+from vaultx.crypto.key_slots import (
+    SLOT_PASSWORD,
+    SLOT_RECOVERY,
+    KeySlot,
+    create_password_slot,
+    create_recovery_slot,
+    unwrap_password_slot,
+    unwrap_recovery_slot,
 )
-from vaultx.crypto.legacy import decrypt_legacy_data
-from vaultx.storage.credential_repository import (
-    get_encrypted_credential_by_id,
-    insert_encrypted_credential,
-    update_encrypted_credential,
+from vaultx.crypto.record_crypto import (
+    META_PURPOSE,
+    SECRET_PURPOSE,
+    SubKeys,
+    decode_json,
+    derive_subkeys,
+    encode_json,
+    seal,
 )
-from vaultx.storage.database import (
-    delete_credential,
-    get_all_credentials,
-    get_master_verifier,
-    get_protected_dek,
-    initialize_database,
-    migrate_legacy_credentials,
-    save_protected_dek,
+from vaultx.crypto.recovery_key import format_recovery_key, parse_recovery_key
+from vaultx.errors import (
+    InvalidMasterPasswordError,
+    UnsupportedVaultVersionError,
+    VaultIntegrityError,
+    VaultNotFoundError,
 )
+from vaultx.storage import database, vault_store
+from vaultx.storage.vault_store import Header, RecordBlobs, RecordRow
+
+__all__ = [
+    "VaultSession",
+    "edit_credential",
+    "get_credential",
+    "initialize_vault",
+    "load_credentials",
+    "remove_credential",
+    "reveal_credential_password",
+    "reveal_credential_secrets",
+    "save_credential",
+    "save_credentials_bulk",
+    "store_credential",
+    "unlock_vault",
+    "unlock_with_recovery_key",
+    "vault_state",
+]
 
 ALLOWED_FIELDS = {
-    "service", "username", "password", "url",
-    "category", "tags", "notes", "favorite",
+    "service",
+    "username",
+    "password",
+    "url",
+    "category",
+    "tags",
+    "notes",
+    "favorite",
+    "totp",
 }
 
+SECRET_FIELDS = {"password", "notes", "totp"}
+MAX_HISTORY = 5
 
-class VaultSession:
-    """An unlocked vault session containing a mutable in-memory DEK buffer."""
-
-    def __init__(self, dek: bytes):
-        if not isinstance(dek, bytes) or len(dek) != 32:
-            raise ValueError("Invalid vault data-encryption key.")
-        self._dek = bytearray(dek)
-        self._active = True
-
-    def _get_key(self) -> bytes:
-        if not self._active:
-            raise PermissionError("Vault is locked.")
-        return bytes(self._dek)
-
-    def lock(self):
-        for index in range(len(self._dek)):
-            self._dek[index] = 0
-        self._active = False
-
-    @property
-    def is_active(self) -> bool:
-        return self._active
+_AUTH_FAILURE = "Incorrect master password or damaged vault."
+_VALIDATION_PASSWORD = os.urandom(16).hex()
 
 
-def _credential_dict(value):
-    if isinstance(value, dict):
-        value = Credential.from_dict(value)
-    if not isinstance(value, Credential):
-        raise TypeError("Expected a Credential or dictionary.")
-    result = asdict(value) if is_dataclass(value) else value.to_dict()
-    if set(result) - ALLOWED_FIELDS:
-        raise ValueError("Credential contains unsupported fields.")
-    return result
+def _utc_now() -> str:
+    return datetime.now(UTC).isoformat()
 
 
-def _serialize_credential(data: dict) -> bytes:
-    return json.dumps(data, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+def open_sealed(
+    nonce: bytes,
+    ciphertext: bytes,
+    key: bytes,
+    purpose: bytes,
+    vault_id: bytes,
+    record_id: int,
+) -> bytes:
+    """Open one sealed blob through :mod:`vaultx.crypto.record_crypto`."""
+    return record_crypto.open_sealed(
+        nonce, ciphertext, key, purpose, vault_id, record_id
+    )
 
 
-def _decrypt_record(record, dek: bytes) -> dict:
-    credential_id, salt, nonce, ciphertext, created_at = record[:5]
-    aad_version = record[5] if len(record) > 5 else 0
-    if salt:
-        raise RuntimeError("Legacy credential migration is required.")
-    aad = credential_aad(credential_id) if aad_version == 1 else None
-    plaintext = decrypt_data({"nonce": nonce, "ciphertext": ciphertext}, dek, aad)
-    data = json.loads(plaintext.decode("utf-8"))
-    if not isinstance(data, dict):
-        raise ValueError("Invalid credential payload.")
-    return {"id": credential_id, "data": data, "created_at": created_at}
+def _require_password(value: object, message: str) -> str:
+    if not isinstance(value, str) or not value.strip():
+        raise ValueError(message)
+    return value
 
 
-def initialize_vault(master_password: str):
-    initialize_database()
-    if get_protected_dek() is not None:
-        raise RuntimeError("Vault is already initialized.")
-    if get_master_verifier() is not None:
-        raise RuntimeError("Legacy vault detected. Unlock it to migrate.")
-    protected_dek = create_vault_key(master_password)
-    if not save_protected_dek(protected_dek):
-        raise RuntimeError("Vault initialization failed.")
+def _require_credential_id(value: object) -> int:
+    """Return a positive, non-boolean integer credential identifier."""
+    if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
+        raise ValueError("Invalid credential ID.")
+    return value
 
 
-def _migrate_legacy_records(master_password: str, dek: bytes) -> int:
-    def transform(record):
-        credential_id, salt, nonce, ciphertext, _created_at, aad_version = record
-        encrypted_record = {"salt": salt, "nonce": nonce, "ciphertext": ciphertext}
-        if salt:
-            plaintext = decrypt_legacy_data(encrypted_record, master_password)
-        elif aad_version == 0:
-            # Earlier DEK records were AES-GCM encrypted without row-bound AAD.
-            plaintext = decrypt_data(
-                {"nonce": nonce, "ciphertext": ciphertext}, dek
-            ).decode("utf-8")
-        else:
-            raise ValueError("Unsupported credential encryption version.")
+def _find_slot(slots: list[KeySlot], slot_type: str) -> KeySlot:
+    for slot in slots:
+        if slot.slot_type == slot_type:
+            return slot
+    raise VaultNotFoundError("Vault key material is unavailable.")
 
-        decoded = json.loads(plaintext)
-        if not isinstance(decoded, dict):
-            raise ValueError("Invalid legacy credential payload.")
-        encrypted = encrypt_data(
-            plaintext.encode("utf-8"), dek, credential_aad(credential_id)
+
+def _tag_rows(connection) -> list[tuple[int, bytes]]:
+    return [
+        (
+            row["id"],
+            row_digest(
+                row["meta_nonce"],
+                row["meta_ct"],
+                row["secret_nonce"],
+                row["secret_ct"],
+            ),
         )
-        return encrypted
+        for row in vault_store.list_rows(connection)
+    ]
 
-    return migrate_legacy_credentials(transform)
+
+def _verify_connection(connection, keys: SubKeys, vault_id: bytes) -> Header:
+    """Verify the whole-vault integrity tag for an open connection."""
+    header = vault_store.read_header(connection)
+    if header is None:
+        raise VaultNotFoundError("Vault has not been initialized.")
+    if header["vault_id"] != vault_id:
+        raise VaultIntegrityError("Vault data failed its integrity check.")
+    expected = compute_tag(
+        keys.integrity,
+        vault_id,
+        header["write_counter"],
+        _tag_rows(connection),
+    )
+    if not verify_tag(expected, header["integrity_tag"]):
+        raise VaultIntegrityError("Vault data failed its integrity check.")
+    return header
+
+
+def _open_meta(
+    row: RecordRow,
+    keys: SubKeys,
+    vault_id: bytes,
+) -> dict:
+    try:
+        return decode_json(
+            open_sealed(
+                row["meta_nonce"],
+                row["meta_ct"],
+                keys.meta,
+                META_PURPOSE,
+                vault_id,
+                row["id"],
+            )
+        )
+    except VaultIntegrityError:
+        raise
+    except Exception:
+        raise VaultIntegrityError("Vault record failed authentication.") from None
+
+
+def _open_secret(
+    row: RecordRow,
+    keys: SubKeys,
+    vault_id: bytes,
+) -> dict:
+    try:
+        return decode_json(
+            open_sealed(
+                row["secret_nonce"],
+                row["secret_ct"],
+                keys.secret,
+                SECRET_PURPOSE,
+                vault_id,
+                row["id"],
+            )
+        )
+    except VaultIntegrityError:
+        raise
+    except Exception:
+        raise VaultIntegrityError("Vault record failed authentication.") from None
+
+
+def _seal_record(
+    credential: Credential,
+    keys: SubKeys,
+    vault_id: bytes,
+    record_id: int,
+    *,
+    now: str,
+    created_at: str | None = None,
+    password_updated_at: str | None = None,
+    password_history: list[dict] | None = None,
+    totp: str | None = None,
+) -> RecordBlobs:
+    meta = credential.to_meta_dict()
+    meta["created_at"] = created_at or now
+    meta["updated_at"] = now
+    meta["password_updated_at"] = password_updated_at or now
+
+    secret = credential.to_secret_dict()
+    secret["totp"] = totp
+    secret["password_history"] = password_history or []
+
+    meta_nonce, meta_ct = seal(
+        encode_json(meta),
+        keys.meta,
+        META_PURPOSE,
+        vault_id,
+        record_id,
+    )
+    secret_nonce, secret_ct = seal(
+        encode_json(secret),
+        keys.secret,
+        SECRET_PURPOSE,
+        vault_id,
+        record_id,
+    )
+    return RecordBlobs(
+        meta_nonce=meta_nonce,
+        meta_ct=meta_ct,
+        secret_nonce=secret_nonce,
+        secret_ct=secret_ct,
+    )
+
+
+def _mutate(session: VaultSession, operation):
+    """Run ``operation(connection, header)`` under a verified transaction."""
+    keys = session._keys()
+    vault_id = session.vault_id
+    with database.transaction() as connection:
+        header = _verify_connection(connection, keys, vault_id)
+        result = operation(connection, header)
+        counter = header["write_counter"] + 1
+        tag = compute_tag(
+            keys.integrity,
+            vault_id,
+            counter,
+            _tag_rows(connection),
+        )
+        vault_store.write_header(connection, counter, tag)
+        return result
+
+
+def vault_state() -> Literal["none", "needs_migration", "ready"]:
+    """Return the on-disk vault state without authenticating."""
+    database.initialize_database()
+    with database.get_connection() as connection:
+        format_name = database.detect_format(connection)
+    if format_name == "empty":
+        return "none"
+    if format_name == "v1":
+        return "needs_migration"
+    return "ready"
+
+
+def initialize_vault(
+    master_password: str,
+    *,
+    create_recovery_key: bool = True,
+) -> str | None:
+    """Create a new vault and return the one-time recovery key text, if any."""
+    password = _require_password(
+        master_password, "Master password cannot be empty."
+    )
+    database.initialize_database()
+
+    with database.transaction() as connection:
+        if database.detect_format(connection) != "empty":
+            raise RuntimeError("Vault is already initialized.")
+
+        database.create_v2_schema(connection)
+
+        vault_id = os.urandom(VAULT_ID_LENGTH)
+        dek = os.urandom(KEY_LENGTH)
+        subkeys = derive_subkeys(dek, vault_id)
+
+        vault_store.write_slot(
+            connection,
+            create_password_slot(dek, vault_id, password),
+        )
+
+        recovery_text: str | None = None
+        if create_recovery_key:
+            recovery_slot, recovery_raw = create_recovery_slot(dek, vault_id)
+            vault_store.write_slot(connection, recovery_slot)
+            recovery_text = format_recovery_key(recovery_raw)
+
+        tag = compute_tag(
+            subkeys.integrity,
+            vault_id,
+            0,
+            [],
+        )
+        vault_store.init_header(connection, vault_id, tag, _utc_now())
+        return recovery_text
+
+
+def _migrate_if_needed(master_password: str) -> None:
+    with database.get_connection() as connection:
+        format_name = database.detect_format(connection)
+    if format_name == "empty":
+        raise VaultNotFoundError("Vault has not been initialized.")
+    if format_name == "v1":
+        from vaultx.storage.migrations import migrate_to_v2
+
+        migrate_to_v2(master_password)
+
+
+def _load_slots(connection) -> list[KeySlot]:
+    return vault_store.read_slots(connection)
 
 
 def unlock_vault(master_password: str) -> VaultSession:
-    initialize_database()
-    protected_dek = get_protected_dek()
+    """Authenticate with the master password and return an unlocked session."""
+    password = _require_password(
+        master_password, "Master password cannot be empty."
+    )
+    database.initialize_database()
+    _migrate_if_needed(password)
 
-    if protected_dek is None:
-        verifier = get_master_verifier()
-        if verifier is None:
-            raise RuntimeError("Vault has not been initialized.")
-        if not verify_master_password(master_password, verifier):
-            raise ValueError("Incorrect master password.")
-        protected_dek = create_vault_key(master_password)
-        if not save_protected_dek(protected_dek):
-            raise RuntimeError("Vault key migration failed.")
+    with database.get_connection() as connection:
+        header = vault_store.read_header(connection)
+        if header is None:
+            raise VaultNotFoundError("Vault has not been initialized.")
+        vault_id = header["vault_id"]
+        password_slot = _find_slot(_load_slots(connection), SLOT_PASSWORD)
+        dek = unwrap_password_slot(password_slot, vault_id, password)
 
-    dek = unlock_vault_key(master_password, protected_dek)
-    _migrate_legacy_records(master_password, dek)
-    return VaultSession(dek)
+    subkeys = derive_subkeys(dek, vault_id)
+    with database.get_connection() as connection:
+        _verify_connection(connection, subkeys, vault_id)
+
+    session = VaultSession(dek, vault_id)
+    from vaultx.core.password_management import upgrade_kdf_if_needed
+
+    upgrade_kdf_if_needed(password, session)
+    return session
+
+
+def unlock_with_recovery_key(recovery_key: str) -> VaultSession:
+    """Authenticate with a recovery key and return an unlocked session."""
+    raw_key = parse_recovery_key(recovery_key)
+    database.initialize_database()
+
+    with database.get_connection() as connection:
+        format_name = database.detect_format(connection)
+        if format_name != "v2":
+            raise UnsupportedVaultVersionError(
+                "Unlock with the master password to migrate this vault."
+            )
+        header = vault_store.read_header(connection)
+        if header is None:
+            raise VaultNotFoundError("Vault has not been initialized.")
+        vault_id = header["vault_id"]
+        recovery_slot = _find_slot(_load_slots(connection), SLOT_RECOVERY)
+        dek = unwrap_recovery_slot(recovery_slot, vault_id, raw_key)
+
+    subkeys = derive_subkeys(dek, vault_id)
+    with database.get_connection() as connection:
+        _verify_connection(connection, subkeys, vault_id)
+
+    session = VaultSession(dek, vault_id)
+    session._recovery_unlocked = True
+    return session
+
+
+def _coerce_credential(value: Credential | dict) -> Credential:
+    if isinstance(value, Credential):
+        value.validate()
+        return value
+    if isinstance(value, dict):
+        return Credential.from_dict(value)
+    raise TypeError("Expected a Credential or dictionary.")
+
+
+def _seal_new(connection, keys, vault_id, credential) -> int:
+    record_id = vault_store.insert_row(connection)
+    now = _utc_now()
+    blobs = _seal_record(
+        credential,
+        keys,
+        vault_id,
+        record_id,
+        now=now,
+    )
+    vault_store.update_row(connection, record_id, blobs)
+    return record_id
+
+
+def store_credential(credential: Credential, session: VaultSession) -> int:
+    """Insert one credential and return its new identifier."""
+    session._keys()
+    candidate = _coerce_credential(credential)
+
+    def operation(connection, header):
+        return _seal_new(connection, session._keys(), session.vault_id, candidate)
+
+    return int(_mutate(session, operation))
+
+
+def save_credentials_bulk(
+    credentials: list[Credential],
+    session: VaultSession,
+) -> list[int]:
+    """Insert many credentials atomically and return their identifiers."""
+    session._keys()
+    if isinstance(credentials, (str, bytes)) or not isinstance(credentials, list):
+        raise TypeError("Credentials must be a list.")
+    candidates = [_coerce_credential(item) for item in credentials]
+
+    def operation(connection, header):
+        keys = session._keys()
+        return [
+            _seal_new(connection, keys, session.vault_id, candidate)
+            for candidate in candidates
+        ]
+
+    return list(_mutate(session, operation))
+
+
+def _coerce_credential_args(
+    service,
+    username,
+    password,
+    session,
+    *,
+    url,
+    category,
+    tags,
+    notes,
+    favorite,
+) -> tuple[Credential, VaultSession]:
+    if isinstance(service, (Credential, dict)):
+        if session is None and isinstance(username, VaultSession):
+            session = username
+        candidate = _coerce_credential(service)
+    else:
+        candidate = Credential(
+            service=service,
+            username=username,
+            password=password,
+            url=url,
+            category=category,
+            tags=[] if tags is None else tags,
+            notes=notes,
+            favorite=favorite,
+        )
+    if session is None:
+        raise TypeError("An unlocked vault session is required.")
+    return candidate, session
 
 
 def save_credential(
@@ -156,57 +473,103 @@ def save_credential(
     notes=None,
     favorite=False,
 ):
-    """Save one credential encrypted with the vault DEK and row-bound AAD."""
-    if isinstance(service, (Credential, dict)):
-        if session is None and isinstance(username, VaultSession):
-            session = username
-        data = _credential_dict(service)
-    else:
-        data = _credential_dict({
-            "service": service,
-            "username": username,
-            "password": password,
-            "url": url,
-            "category": category,
-            "tags": [] if tags is None else tags,
-            "notes": notes,
-            "favorite": favorite,
-        })
-
-    if session is None:
-        raise TypeError("An unlocked vault session is required.")
-    dek = session._get_key()
-    return insert_encrypted_credential(_serialize_credential(data), dek)
+    """Deprecated compatibility wrapper around :func:`store_credential`."""
+    candidate, active_session = _coerce_credential_args(
+        service,
+        username,
+        password,
+        session,
+        url=url,
+        category=category,
+        tags=tags,
+        notes=notes,
+        favorite=favorite,
+    )
+    return store_credential(candidate, active_session)
 
 
-def _load_full_credentials(session) -> list[dict]:
-    dek = session._get_key()
-    return [_decrypt_record(record, dek) for record in get_all_credentials()]
-
-
-def _mask_credential(full_record: dict) -> dict:
-    data = dict(full_record["data"])
-    has_password = bool(data.pop("password", None))
-    return {
-        "id": full_record["id"],
+def _mask(record: RecordRow, meta: dict) -> dict:
+    data = dict(meta)
+    data.pop("password", None)
+    data.pop("notes", None)
+    masked = {
+        "id": record["id"],
         "data": data,
-        "has_password": has_password,
-        "created_at": full_record["created_at"],
+        "created_at": meta.get("created_at"),
     }
+    masked["has_password"] = True
+    return masked
 
 
-def load_credentials(session) -> list[dict]:
-    """Return credential metadata only; password values are never included."""
-    return [_mask_credential(record) for record in _load_full_credentials(session)]
+def load_credentials(session: VaultSession) -> list[dict]:
+    """Return credential metadata only; secret blobs are never opened."""
+    keys = session._keys()
+    vault_id = session.vault_id
+    with database.get_connection() as connection:
+        rows = vault_store.list_rows(connection)
+        _verify_connection(connection, keys, vault_id)
+        return [
+            _mask(row, _open_meta(row, keys, vault_id)) for row in rows
+        ]
 
 
-def get_credential(credential_id, session):
-    if isinstance(credential_id, bool) or not isinstance(credential_id, int) or credential_id <= 0:
-        raise ValueError("Invalid credential ID.")
-    record = get_encrypted_credential_by_id(credential_id)
-    if record is None:
-        return None
-    return _mask_credential(_decrypt_record(record, session._get_key()))
+def get_credential(credential_id, session) -> dict | None:
+    """Return one credential's metadata, or None when it does not exist."""
+    record_id = _require_credential_id(credential_id)
+    keys = session._keys()
+    vault_id = session.vault_id
+    with database.get_connection() as connection:
+        row = vault_store.get_row(connection, record_id)
+        if row is None:
+            return None
+        _verify_connection(connection, keys, vault_id)
+        return _mask(row, _open_meta(row, keys, vault_id))
+
+
+def _reauthenticate(master_password: str, session: VaultSession) -> bytes:
+    password = _require_password(
+        master_password, "Master password is required to reveal credentials."
+    )
+    with database.get_connection() as connection:
+        header = vault_store.read_header(connection)
+        if header is None:
+            raise VaultNotFoundError("Vault has not been initialized.")
+        vault_id = header["vault_id"]
+        password_slot = _find_slot(_load_slots(connection), SLOT_PASSWORD)
+        dek = unwrap_password_slot(password_slot, vault_id, password)
+    if not hmac.compare_digest(dek, session._get_key()):
+        raise InvalidMasterPasswordError(_AUTH_FAILURE)
+    return dek
+
+
+def _require_secret_row(credential_id, session) -> tuple[RecordRow, SubKeys]:
+    record_id = _require_credential_id(credential_id)
+    keys = session._keys()
+    vault_id = session.vault_id
+    with database.get_connection() as connection:
+        row = vault_store.get_row(connection, record_id)
+        if row is None:
+            raise KeyError("Credential not found.")
+        _verify_connection(connection, keys, vault_id)
+        return row, keys
+
+
+def reveal_credential_secrets(
+    credential_id,
+    master_password: str,
+    session: VaultSession,
+) -> dict:
+    """Re-authenticate and return every secret field of one credential."""
+    session._keys()
+    _reauthenticate(master_password, session)
+    row, keys = _require_secret_row(credential_id, session)
+    secret = _open_secret(row, keys, session.vault_id)
+    return {
+        "password": secret.get("password", ""),
+        "notes": secret.get("notes"),
+        "totp": secret.get("totp"),
+        "password_history": secret.get("password_history") or [],
+    }
 
 
 def reveal_credential_password(
@@ -215,58 +578,157 @@ def reveal_credential_password(
     session: VaultSession,
 ) -> str:
     """Re-authenticate with the master password before revealing one secret."""
-    session_key = session._get_key()
-    if not isinstance(master_password, str) or not master_password:
-        raise ValueError("Master password is required to reveal credentials.")
-    protected_dek = get_protected_dek()
-    if protected_dek is None:
-        raise RuntimeError("Vault key is unavailable.")
-    reauthenticated_key = unlock_vault_key(master_password, protected_dek)
-    if not hmac.compare_digest(session_key, reauthenticated_key):
-        raise PermissionError(
-            "The unlocked session is no longer current. Lock and unlock the vault."
-        )
-
-    record = get_encrypted_credential_by_id(credential_id)
-    if record is None:
-        raise KeyError("Credential not found.")
-    full_record = _decrypt_record(record, session_key)
-    password = full_record["data"].get("password")
+    secret = reveal_credential_secrets(credential_id, master_password, session)
+    password = secret["password"]
     if not isinstance(password, str):
-        raise ValueError("Credential has no valid password.")
+        raise VaultIntegrityError("Credential payload is invalid.")
     return password
 
 
-def edit_credential(credential_id, updates, session):
-    dek = session._get_key()
-    if isinstance(credential_id, bool) or not isinstance(credential_id, int) or credential_id <= 0:
-        raise ValueError("Invalid credential ID.")
-
-    encrypted_record = get_encrypted_credential_by_id(credential_id)
-    if encrypted_record is None:
-        return False
-    existing = _decrypt_record(encrypted_record, dek)
-
-    if isinstance(updates, Credential):
-        updated_data = _credential_dict(updates)
-    elif isinstance(updates, dict):
-        if set(updates) - ALLOWED_FIELDS:
-            raise ValueError("Credential contains unsupported fields.")
-        updated_data = dict(existing["data"])
-        updated_data.update(updates)
-        updated_data = _credential_dict(updated_data)
-    else:
-        raise TypeError("Updates must be a Credential or dictionary.")
-
-    return update_encrypted_credential(
-        credential_id,
-        _serialize_credential(updated_data),
-        dek,
+def _merged_meta(existing: dict, updates: dict) -> dict:
+    merged = {
+        "service": updates.get("service", existing.get("service")),
+        "username": updates.get("username", existing.get("username")),
+        "url": updates.get("url", existing.get("url")),
+        "category": updates.get("category", existing.get("category")),
+        "tags": updates.get("tags", existing.get("tags") or []),
+        "favorite": updates.get("favorite", existing.get("favorite", False)),
+    }
+    candidate = Credential(
+        service=merged["service"],
+        username=merged["username"],
+        password=_VALIDATION_PASSWORD,
+        url=merged["url"],
+        category=merged["category"],
+        tags=merged["tags"],
+        favorite=merged["favorite"],
     )
+    meta = candidate.to_meta_dict()
+    meta["has_notes"] = bool(existing.get("has_notes"))
+    meta["created_at"] = existing.get("created_at")
+    meta["updated_at"] = _utc_now()
+    meta["password_updated_at"] = existing.get("password_updated_at")
+    return meta
 
 
-def remove_credential(credential_id, session):
-    session._get_key()
-    if isinstance(credential_id, bool) or not isinstance(credential_id, int) or credential_id <= 0:
-        raise ValueError("Invalid credential ID.")
-    return delete_credential(credential_id)
+def _updated_secret(existing: dict, updates: dict) -> dict:
+    old_password = existing.get("password", "")
+    new_password = updates.get("password", old_password)
+
+    if "totp" in updates:
+        totp = updates["totp"]
+        if totp is not None and not isinstance(totp, str):
+            raise TypeError("totp must be a string or None.")
+    else:
+        totp = existing.get("totp")
+
+    history = [
+        entry
+        for entry in existing.get("password_history") or []
+        if isinstance(entry, dict)
+    ]
+    if "password" in updates and new_password != old_password:
+        history.append({"password": old_password, "changed_at": _utc_now()})
+        history = history[-MAX_HISTORY:]
+
+    notes = updates.get("notes", existing.get("notes"))
+    candidate = Credential(
+        service="placeholder",
+        password=new_password,
+        notes=notes,
+    )
+    if not isinstance(new_password, str):
+        raise TypeError("Password must be a string.")
+    candidate.password = new_password
+    candidate.notes = notes
+    candidate.validate()
+
+    return {
+        "password": candidate.password,
+        "notes": candidate.notes,
+        "totp": totp,
+        "password_history": history,
+    }
+
+
+def edit_credential(credential_id, updates, session: VaultSession) -> None:
+    """Apply a partial update, re-sealing only the tiers that changed."""
+    record_id = _require_credential_id(credential_id)
+    session._keys()
+    if isinstance(updates, Credential):
+        updates = updates.to_dict()
+    if not isinstance(updates, dict):
+        raise TypeError("Updates must be a Credential or dictionary.")
+    unknown = set(updates) - ALLOWED_FIELDS
+    if unknown:
+        raise ValueError("Credential contains unsupported fields.")
+    secret_touched = bool(set(updates) & SECRET_FIELDS)
+    now = _utc_now()
+
+    def operation(connection, header):
+        row = vault_store.get_row(connection, record_id)
+        if row is None:
+            raise KeyError("Credential not found.")
+        keys = session._keys()
+        vault_id = session.vault_id
+        meta = _open_meta(row, keys, vault_id)
+
+        if secret_touched:
+            secret = _open_secret(row, keys, vault_id)
+            new_meta = _merged_meta(meta, updates)
+            password_changed = (
+                "password" in updates
+                and updates["password"] != secret.get("password")
+            )
+            new_meta["updated_at"] = now
+            if password_changed:
+                new_meta["password_updated_at"] = now
+            new_secret = _updated_secret(secret, updates)
+            if password_changed:
+                new_secret["password_history"][-1]["changed_at"] = now
+            new_meta["has_notes"] = bool(new_secret.get("notes"))
+
+            credential = Credential.from_parts(new_meta, new_secret)
+            blobs = _seal_record(
+                credential,
+                keys,
+                vault_id,
+                record_id,
+                now=now,
+                created_at=new_meta.get("created_at"),
+                password_updated_at=new_meta.get("password_updated_at"),
+                password_history=new_secret["password_history"],
+                totp=new_secret["totp"],
+            )
+        else:
+            new_meta = _merged_meta(meta, updates)
+            new_meta["updated_at"] = now
+            meta_nonce, meta_ct = seal(
+                encode_json(new_meta),
+                keys.meta,
+                META_PURPOSE,
+                vault_id,
+                record_id,
+            )
+            blobs = RecordBlobs(
+                meta_nonce=meta_nonce,
+                meta_ct=meta_ct,
+                secret_nonce=row["secret_nonce"],
+                secret_ct=row["secret_ct"],
+            )
+
+        vault_store.update_row(connection, record_id, blobs)
+
+    _mutate(session, operation)
+
+
+def remove_credential(credential_id, session: VaultSession) -> None:
+    """Delete one credential."""
+    record_id = _require_credential_id(credential_id)
+    session._keys()
+
+    def operation(connection, header):
+        if not vault_store.delete_row(connection, record_id):
+            raise KeyError("Credential not found.")
+
+    _mutate(session, operation)

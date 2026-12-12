@@ -1,8 +1,29 @@
+"""Credential value object with validation and tiered serialization."""
+
 import json
 from dataclasses import dataclass, field
 from urllib.parse import urlsplit
 
 from vaultx.core.generator import generate_password
+
+SERVICE_MAX = 200
+USERNAME_MAX = 200
+URL_MAX = 2048
+CATEGORY_MAX = 64
+NOTES_MAX = 10_000
+TAG_MAX = 32
+TAGS_MAX_COUNT = 20
+
+CREDENTIAL_FIELDS = {
+    "service",
+    "username",
+    "password",
+    "url",
+    "category",
+    "tags",
+    "notes",
+    "favorite",
+}
 
 
 @dataclass
@@ -24,20 +45,36 @@ class Credential:
             raise ValueError("Service name cannot be empty.")
 
         self.service = self.service.strip()
+        if len(self.service) > SERVICE_MAX:
+            raise ValueError("Service name is too long.")
 
         if not isinstance(self.password, str):
             raise TypeError("Password must be a string.")
         if not self.password.strip():
             raise ValueError("Password cannot be empty.")
 
-        for name in ("username", "url", "category", "notes"):
+        for name, limit in (
+            ("username", USERNAME_MAX),
+            ("category", CATEGORY_MAX),
+            ("notes", NOTES_MAX),
+        ):
             value = getattr(self, name)
 
             if value is not None and not isinstance(value, str):
                 raise TypeError(f"{name} must be a string or None.")
 
             if isinstance(value, str):
-                setattr(self, name, value.strip() or None)
+                value = value.strip() or None
+                if value is not None and len(value) > limit:
+                    raise ValueError(f"{name} is too long.")
+                setattr(self, name, value)
+
+        if self.url is not None:
+            if not isinstance(self.url, str):
+                raise TypeError("url must be a string or None.")
+            self.url = self.url.strip() or None
+            if self.url is not None and len(self.url) > URL_MAX:
+                raise ValueError("Website URL is too long.")
 
         self._validate_url()
         self._validate_tags()
@@ -75,12 +112,24 @@ class Credential:
             raise TypeError("Tags must be a list.")
 
         validated = []
+        seen = set()
 
         for tag in self.tags:
             if not isinstance(tag, str) or not tag.strip():
                 raise ValueError("Tags must be non-empty strings.")
 
-            validated.append(tag.strip())
+            cleaned = tag.strip()
+            if len(cleaned) > TAG_MAX:
+                raise ValueError("Tag is too long.")
+
+            folded = cleaned.casefold()
+            if folded in seen:
+                continue
+            seen.add(folded)
+            validated.append(cleaned)
+
+        if len(validated) > TAGS_MAX_COUNT:
+            raise ValueError("Too many tags.")
 
         self.tags = validated
 
@@ -148,17 +197,54 @@ class Credential:
             "favorite": self.favorite,
         }
 
+    def to_meta_dict(self):
+        """Return the non-secret fields stored in the meta blob."""
+        self.validate()
+
+        return {
+            "service": self.service,
+            "username": self.username,
+            "url": self.url,
+            "category": self.category,
+            "tags": list(self.tags),
+            "favorite": self.favorite,
+            "has_notes": bool(self.notes),
+        }
+
+    def to_secret_dict(self):
+        """Return the secret fields stored in the secret blob."""
+        self.validate()
+
+        return {
+            "password": self.password,
+            "notes": self.notes,
+            "totp": None,
+            "password_history": [],
+        }
+
+    @classmethod
+    def from_parts(cls, meta, secret):
+        """Rebuild a credential from decrypted meta and secret dictionaries."""
+        if not isinstance(meta, dict) or not isinstance(secret, dict):
+            raise TypeError("Credential parts must be dictionaries.")
+
+        return cls(
+            service=meta.get("service"),
+            username=meta.get("username"),
+            password=secret.get("password", ""),
+            url=meta.get("url"),
+            category=meta.get("category"),
+            tags=meta.get("tags") or [],
+            notes=secret.get("notes"),
+            favorite=meta.get("favorite", False),
+        )
+
     @classmethod
     def from_dict(cls, data):
         if not isinstance(data, dict):
             raise TypeError("Credential data must be a dictionary.")
 
-        allowed = {
-            "service", "username", "password", "url",
-            "category", "tags", "notes", "favorite",
-        }
-
-        unknown = set(data) - allowed
+        unknown = set(data) - CREDENTIAL_FIELDS
 
         if unknown:
             raise ValueError(
