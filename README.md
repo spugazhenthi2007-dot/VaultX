@@ -66,9 +66,11 @@ Search covers service, username, URL, category and tags. Notes are part of the e
 - Passwords are excluded from credential-list results and are revealed only after master-password re-authentication.
 - Clipboard clearing is best-effort. VaultX clears the copied value after the configured timeout only when the clipboard still contains that same value; operating systems do not offer a portable atomic compare-and-clear clipboard operation.
 - Python cannot guarantee complete zeroization of secrets in process memory.
-- A forgotten master password can make the encrypted vault unrecoverable. An encrypted backup/recovery workflow is not included yet.
+- A forgotten master password can make the encrypted vault unrecoverable; store the one-time recovery key offline. Encrypted backup and restore are available from the application.
 - This project has not undergone an independent security audit. Do not treat the current test suite as proof of production security.
 
 ## Current scope
 
 The current milestone is a local desktop password vault. Chromium integration is a future milestone; other browser support is deferred.
+
+The default passphrase generator uses the EFF large wordlist (CC BY 3.0 US), downloaded from https://www.eff.org/dice.

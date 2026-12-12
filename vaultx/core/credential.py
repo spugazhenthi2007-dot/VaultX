@@ -143,6 +143,9 @@ class Credential:
         use_lower=True,
         use_digits=True,
         use_symbols=True,
+        exclude_ambiguous=False,
+        exclude_chars="",
+        symbols=None,
         **fields,
     ):
         """Create a credential with a securely generated password."""
@@ -152,6 +155,9 @@ class Credential:
             use_lower=use_lower,
             use_digits=use_digits,
             use_symbols=use_symbols,
+            exclude_ambiguous=exclude_ambiguous,
+            exclude_chars=exclude_chars,
+            symbols=symbols,
         )
 
         return cls(
@@ -168,6 +174,9 @@ class Credential:
         use_lower=True,
         use_digits=True,
         use_symbols=True,
+        exclude_ambiguous=False,
+        exclude_chars="",
+        symbols=None,
     ):
         """Generate a replacement password for this credential."""
         new_password = generate_password(
@@ -176,6 +185,9 @@ class Credential:
             use_lower=use_lower,
             use_digits=use_digits,
             use_symbols=use_symbols,
+            exclude_ambiguous=exclude_ambiguous,
+            exclude_chars=exclude_chars,
+            symbols=symbols,
         )
 
         self.password = new_password

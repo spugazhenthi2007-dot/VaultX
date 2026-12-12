@@ -12,21 +12,14 @@ from vaultx.core.clipboard import (
     copy_secret,
 )
 from vaultx.core.credential import Credential
-from vaultx.core.generator import generate_password
-from vaultx.core.manager import (
-    initialize_vault,
-    load_credentials,
-    record_session_anchor,
-    remove_credential,
-    reveal_credential_password,
-    save_credential,
-    unlock_vault,
-    vault_state,
-)
+from vaultx.core.generator import generate_passphrase, generate_password
 from vaultx.core.search import search_credentials
 from vaultx.core.settings import load_settings
 from vaultx.core.window_protect import set_capture_excluded, top_level_handle
 from vaultx.errors import ThrottledError
+from vaultx.interfaces.controller import VaultController
+from vaultx.interfaces.errors import UiError
+from vaultx.interfaces.widgets.strength_meter import StrengthMeter
 from vaultx.storage import database
 from vaultx.storage.database import initialize_database
 
@@ -36,6 +29,7 @@ class VaultXApp:
 
     def __init__(self, root: tk.Tk):
         self.root = root
+        self.controller = VaultController()
         self.session = None
         self.settings = load_settings()
         self._status_text = tk.StringVar(value="")
@@ -110,7 +104,7 @@ class VaultXApp:
 
     def _show_start_screen(self):
         self._clear()
-        existing_vault = vault_state() != "none"
+        existing_vault = self.controller.vault_state() != "none"
         frame = ttk.Frame(self.root, padding=28)
         frame.pack(fill="both", expand=True)
         ttk.Label(frame, text="VaultX", font=("Segoe UI", 24, "bold")).pack(anchor="w")
@@ -124,6 +118,11 @@ class VaultXApp:
             self.master_entry = ttk.Entry(frame, show="*", width=42)
             self.master_entry.pack(anchor="w", pady=6)
             ttk.Button(frame, text="Unlock vault", command=self._unlock).pack(anchor="w", pady=8)
+            ttk.Button(
+                frame,
+                text="Forgot password? Use recovery key",
+                command=self._unlock_recovery,
+            ).pack(anchor="w")
             self.master_entry.bind("<Return>", lambda _event: self._unlock())
             self.master_entry.focus_set()
         else:
@@ -133,6 +132,19 @@ class VaultXApp:
             ttk.Label(frame, text="Confirm master password").pack(anchor="w", pady=(8, 0))
             self.confirm_entry = ttk.Entry(frame, show="*", width=42)
             self.confirm_entry.pack(anchor="w", pady=6)
+            self.create_meter = StrengthMeter(frame)
+            self.create_meter.pack(anchor="w")
+            self.create_entry.bind(
+                "<KeyRelease>",
+                lambda _event: self.create_meter.update_password(
+                    self.create_entry.get()
+                ),
+            )
+            ttk.Button(
+                frame,
+                text="Suggest passphrase",
+                command=self._suggest_passphrase,
+            ).pack(anchor="w")
             ttk.Button(
                 frame, text="Create local vault", command=self._create_vault
             ).pack(anchor="w", pady=8)
@@ -154,8 +166,8 @@ class VaultXApp:
             messagebox.showerror("VaultX", "The passwords do not match.")
             return
         try:
-            recovery_key = initialize_vault(password)
-            self.session = unlock_vault(password)
+            recovery_key = self.controller.create_vault(password)
+            self.session = self.controller.session
             self._show_dashboard()
             if recovery_key:
                 messagebox.showinfo(
@@ -163,16 +175,29 @@ class VaultXApp:
                     "Store this recovery key somewhere safe. It is shown once:\n\n"
                     f"{recovery_key}",
                 )
-        except Exception as exc:
+        except (UiError, ValueError, TypeError) as exc:
             messagebox.showerror("VaultX", str(exc))
         finally:
             self.create_entry.delete(0, "end")
             self.confirm_entry.delete(0, "end")
 
+    def _suggest_passphrase(self):
+        try:
+            suggested = generate_passphrase()
+        except (FileNotFoundError, ValueError) as exc:
+            messagebox.showerror("VaultX", str(exc))
+            return
+        self.create_entry.delete(0, "end")
+        self.create_entry.insert(0, suggested)
+        self.confirm_entry.delete(0, "end")
+        self.confirm_entry.insert(0, suggested)
+        self.create_meter.update_password(suggested)
+
     def _unlock(self):
         password = self.master_entry.get()
         try:
-            self.session = unlock_vault(password)
+            self.controller.unlock(password)
+            self.session = self.controller.session
             self._show_dashboard()
             if self.session.rollback_warning:
                 messagebox.showwarning(
@@ -185,10 +210,9 @@ class VaultXApp:
                 "VaultX",
                 f"Too many attempts. Try again in {int(exc.retry_after)} seconds.",
             )
-        except Exception:
+        except UiError as exc:
             messagebox.showerror(
-                "VaultX",
-                "Unable to unlock the vault. Check your master password or vault data.",
+                "VaultX", str(exc),
             )
         finally:
             self.master_entry.delete(0, "end")
@@ -289,6 +313,36 @@ class VaultXApp:
 
         self._refresh_credentials()
 
+    def _unlock_recovery(self):
+        recovery_key = simpledialog.askstring(
+            "Recovery key",
+            "Enter your recovery key:",
+            parent=self.root,
+        )
+        if not recovery_key:
+            return
+        try:
+            self.controller.unlock_recovery(recovery_key)
+            self.session = self.controller.session
+            replacement = simpledialog.askstring(
+                "Set a new master password",
+                "Enter a new master password:",
+                show="*",
+                parent=self.root,
+            )
+            if not replacement:
+                self.controller.lock()
+                return
+            new_recovery = self.controller.reset_with_recovery(replacement)
+            self._show_dashboard()
+            messagebox.showinfo(
+                "New recovery key",
+                "Your old recovery key was replaced. Store this new key safely:\n\n"
+                + new_recovery,
+            )
+        except UiError as exc:
+            messagebox.showerror("VaultX", str(exc))
+
     def _generate(self):
         try:
             self._generated_password = generate_password(
@@ -301,7 +355,7 @@ class VaultXApp:
             self.generated_entry.configure(show="*")
             self.generated_entry.delete(0, "end")
             self.generated_entry.insert(0, self._generated_password)
-        except Exception as exc:
+        except (UiError, ValueError, TypeError) as exc:
             messagebox.showerror("Password generation", str(exc))
 
     def _toggle_generated(self):
@@ -328,7 +382,7 @@ class VaultXApp:
                 password=self._generated_password,
                 category=self.category_entry.get().strip() or None,
             )
-            save_credential(credential, session=self.session)
+            self.controller.save(credential)
             self._generated_password = ""  # nosec B105
             self.generated_entry.delete(0, "end")
             self.service_entry.delete(0, "end")
@@ -336,14 +390,14 @@ class VaultXApp:
             self.category_entry.delete(0, "end")
             self._refresh_credentials()
             messagebox.showinfo("VaultX", "Password encrypted and saved locally.")
-        except Exception as exc:
+        except (UiError, ValueError, TypeError) as exc:
             messagebox.showerror("VaultX", str(exc))
 
     def _refresh_credentials(self):
         for item in self.tree.get_children():
             self.tree.delete(item)
         try:
-            records = load_credentials(self.session)
+            records = self.controller.list()
             query = self.search_entry.get().strip() if hasattr(self, "search_entry") else ""
             if query:
                 records = search_credentials(records, query)
@@ -360,7 +414,7 @@ class VaultXApp:
                         record.get("created_at") or "",
                     ),
                 )
-        except Exception as exc:
+        except (UiError, ValueError, TypeError) as exc:
             messagebox.showerror("VaultX", f"Unable to load saved passwords: {exc}")
 
     def _selected_id(self):
@@ -387,17 +441,19 @@ class VaultXApp:
         if master_password is None:
             return
         try:
-            secret = reveal_credential_password(credential_id, master_password, self.session)
+            secret = self.controller.reveal(
+                credential_id, master_password
+            )["password"]
             self._show_secret_window(secret)
         except ThrottledError as exc:
             messagebox.showerror(
                 "VaultX",
                 f"Too many attempts. Try again in {int(exc.retry_after)} seconds.",
             )
-        except Exception:
+        except UiError as exc:
             messagebox.showerror(
                 "VaultX",
-                "Master-password verification failed or credential is unavailable.",
+                str(exc),
             )
 
     def _copy_saved(self):
@@ -408,17 +464,16 @@ class VaultXApp:
         if master_password is None:
             return
         try:
-            secret = reveal_credential_password(credential_id, master_password, self.session)
-            self._copy(secret)
+            self.controller.copy_password(credential_id, master_password)
         except ThrottledError as exc:
             messagebox.showerror(
                 "VaultX",
                 f"Too many attempts. Try again in {int(exc.retry_after)} seconds.",
             )
-        except Exception:
+        except UiError as exc:
             messagebox.showerror(
                 "VaultX",
-                "Master-password verification failed or credential is unavailable.",
+                str(exc),
             )
 
     def _show_secret_window(self, secret):
@@ -471,9 +526,9 @@ class VaultXApp:
         if not messagebox.askyesno("Delete password", "Permanently delete this saved credential?"):
             return
         try:
-            remove_credential(credential_id, self.session)
+            self.controller.delete(credential_id)
             self._refresh_credentials()
-        except Exception as exc:
+        except (UiError, ValueError, TypeError) as exc:
             messagebox.showerror("VaultX", str(exc))
 
     def _clear_search(self):
@@ -490,9 +545,7 @@ class VaultXApp:
             except tk.TclError:
                 pass
         self._reveal_windows.clear()
-        if self.session and self.session.is_active:
-            record_session_anchor(self.session)
-            self.session.lock()
+        self.controller.lock()
         self.session = None
         self._status_text.set(reason)
         self._show_start_screen()
@@ -500,8 +553,6 @@ class VaultXApp:
     def _close(self):
         clear_current_clipboard_if_unchanged()
         self._generated_password = ""  # nosec B105
-        if self.session and self.session.is_active:
-            record_session_anchor(self.session)
-            self.session.lock()
+        self.controller.lock()
         self.session = None
         self.root.destroy()

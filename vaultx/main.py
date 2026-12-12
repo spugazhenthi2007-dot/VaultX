@@ -4,6 +4,7 @@ from tkinter import TclError, Tk
 
 from vaultx.core.instance_lock import acquire, release
 from vaultx.interfaces.app import VaultXApp
+from vaultx.interfaces.theme import apply_theme
 
 
 def main():
@@ -17,8 +18,16 @@ def main():
             "VaultX requires an interactive desktop with Tkinter available."
         ) from exc
     try:
+        if __import__("sys").platform == "win32":
+            try:
+                import ctypes
+
+                ctypes.windll.shcore.SetProcessDpiAwareness(1)
+            except (AttributeError, OSError):
+                pass
         root.title("VaultX")
         root.minsize(760, 560)
+        apply_theme(root)
         VaultXApp(root)
         root.mainloop()
     finally:

@@ -1,6 +1,52 @@
 from collections.abc import Mapping
+from urllib.parse import urlsplit
 
 from vaultx.core.search import search_credentials
+
+
+def parse_tags(value: str) -> list[str]:
+    """Parse comma-separated tags, preserving first-seen spelling."""
+    if not isinstance(value, str):
+        raise TypeError("Tags must be text.")
+    result: list[str] = []
+    seen: set[str] = set()
+    for item in value.split(","):
+        tag = item.strip()
+        if tag and tag.casefold() not in seen:
+            seen.add(tag.casefold())
+            result.append(tag)
+    return result
+
+
+def find_duplicates(meta_list, candidate) -> list[int]:
+    """Find existing accounts matching service and username."""
+    service = str(candidate.get("service", "")).casefold()
+    username = (candidate.get("username") or "").casefold()
+    matches = []
+    for record in meta_list:
+        data = _get_data(record)
+        if (
+            str(data.get("service", "")).casefold() == service
+            and (data.get("username") or "").casefold() == username
+        ):
+            matches.append(record["id"])
+    return matches
+
+
+def url_host(url: str) -> str:
+    """Return the validated URL hostname for dashboard display."""
+    parsed = urlsplit(url)
+    if parsed.scheme.casefold() not in ("http", "https") or not parsed.hostname:
+        raise ValueError("Only HTTP and HTTPS URLs are supported.")
+    return parsed.hostname
+
+
+def needs_url_confirmation(url: str) -> bool:
+    """Require confirmation for Unicode or punycode hostnames."""
+    host = url_host(url)
+    return any(ord(character) > 127 for character in host) or host.casefold().startswith(
+        "xn--"
+    )
 
 VALID_SORT_FIELDS = {
     "service",
