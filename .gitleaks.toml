@@ -1,0 +1,5 @@
+[allowlist]
+description = "Known RFC 6238 test vector in TOTP unit tests"
+condition = "AND"
+paths = ['''tests/unit/test_totp\.py$''']
+regexes = ['''GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ''']
