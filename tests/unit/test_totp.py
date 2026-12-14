@@ -14,7 +14,7 @@ class TestTotp(unittest.TestCase):
             self.assertEqual(hotp(secret, counter), value)
 
     def test_rfc6238_sha1_vectors(self):
-        secret = "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ"
+        secret = "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ" #gitleaks:allow
         expected = {
             59: "94287082",
             1111111109: "07081804",
