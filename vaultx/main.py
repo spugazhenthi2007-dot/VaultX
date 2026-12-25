@@ -64,8 +64,9 @@ def main(argv: list[str] | None = None) -> int:
 
                 # Access the Windows-only loader dynamically so static type
                 # checkers can also analyze this module on Linux.
-                windll = getattr(ctypes, "windll")
-                windll.shcore.SetProcessDpiAwareness(1)
+                windows_loader = ctypes.__dict__.get("windll")
+                if windows_loader is not None:
+                    windows_loader.shcore.SetProcessDpiAwareness(1)
             except (AttributeError, OSError):
                 pass
         root.title("VaultX")
