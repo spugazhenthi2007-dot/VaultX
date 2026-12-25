@@ -61,7 +61,17 @@ disallow_incomplete_defs = true
 
 [tool.bandit]
 exclude_dirs = ["tests", "security_lab"]
-
 [tool.coverage.run]
 source = ["vaultx"]
 branch = true
+# Measure the application logic and storage layer here. Tkinter presentation
+# screens and the GUI launcher are exercised separately from this gate.
+omit = [
+    "vaultx/__main__.py",
+    "vaultx/main.py",
+    "vaultx/interfaces/app.py",
+    "vaultx/interfaces/dialogs/*",
+    "vaultx/interfaces/screens/*",
+    "vaultx/interfaces/theme.py",
+    "vaultx/interfaces/widgets/*",
+]
