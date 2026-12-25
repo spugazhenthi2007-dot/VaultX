@@ -62,7 +62,10 @@ def main(argv: list[str] | None = None) -> int:
             try:
                 import ctypes
 
-                ctypes.windll.shcore.SetProcessDpiAwareness(1)
+                # Access the Windows-only loader dynamically so static type
+                # checkers can also analyze this module on Linux.
+                windll = getattr(ctypes, "windll")
+                windll.shcore.SetProcessDpiAwareness(1)
             except (AttributeError, OSError):
                 pass
         root.title("VaultX")

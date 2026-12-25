@@ -11,6 +11,7 @@ import ctypes
 import struct
 import sys
 import time
+from typing import Any
 
 CF_UNICODETEXT = 13
 GMEM_MOVEABLE = 0x0002
@@ -34,12 +35,14 @@ class WindowsSecureClipboard:
             raise ClipboardError(
                 "Secure clipboard access is only available on Windows."
             )
-        self._user32 = ctypes.WinDLL("user32", use_last_error=True)
-        self._kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        # ctypes loads these libraries dynamically. Any is intentional here:
+        # the function attributes (argtypes/restype) are attached at runtime.
+        self._user32: Any = ctypes.WinDLL("user32", use_last_error=True)
+        self._kernel32: Any = ctypes.WinDLL("kernel32", use_last_error=True)
         self._configure(self._user32, self._kernel32)
 
     @staticmethod
-    def _configure(user32, kernel32) -> None:
+    def _configure(user32: Any, kernel32: Any) -> None:
         handle = ctypes.c_void_p
         user32.OpenClipboard.argtypes = [handle]
         user32.OpenClipboard.restype = ctypes.c_int
@@ -106,9 +109,9 @@ class WindowsSecureClipboard:
                 raise ClipboardError("Unable to empty the clipboard.")
             if text == "":
                 return
-            encoded = text.encode("utf-16-le") + b"\x00\x00"
+            encoded = text.encode("utf-16-le") + b"\\x00\\x00"
             self._set_data(CF_UNICODETEXT, encoded)
-            self._set_marker(_EXCLUDE_FORMAT, b"\x00")
+            self._set_marker(_EXCLUDE_FORMAT, b"\\x00")
             self._set_marker(_HISTORY_FORMAT, struct.pack("<I", 0))
             self._set_marker(_CLOUD_FORMAT, struct.pack("<I", 0))
         finally:
