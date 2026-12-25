@@ -109,9 +109,9 @@ class WindowsSecureClipboard:
                 raise ClipboardError("Unable to empty the clipboard.")
             if text == "":
                 return
-            encoded = text.encode("utf-16-le") + b"\\x00\\x00"
+            encoded = text.encode("utf-16-le") + b"\x00\x00"
             self._set_data(CF_UNICODETEXT, encoded)
-            self._set_marker(_EXCLUDE_FORMAT, b"\\x00")
+            self._set_marker(_EXCLUDE_FORMAT, b"\x00")
             self._set_marker(_HISTORY_FORMAT, struct.pack("<I", 0))
             self._set_marker(_CLOUD_FORMAT, struct.pack("<I", 0))
         finally:
